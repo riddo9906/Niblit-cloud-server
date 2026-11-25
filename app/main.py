@@ -60,49 +60,12 @@ class ModelEngineResult:
     tool_calls: list[dict[str, Any]] | None = None
 
 
-def normalize_tool_calls(text, engine_tool_calls=None, tools=None):
-    if not engine_tool_calls and tools:
-        # Some local GGUF chat templates emit the tool invocation as
-        # fenced/plain JSON in content instead of native tool_calls.
-        # Promote it deterministically (only when the name matches a
-        # supplied tool) so callers get a uniform structured contract.
-        import json as _json
-        import re as _re
-        raw = (text or "").strip()
-        m = _re.search(r"```(?:json)?\s*(\{.*?\})\s*```", raw, _re.S) or (
-            _re.match(r"\{.*\}", raw, _re.S) if raw.startswith("{") else None)
-        if m:
-            try:
-                # The fenced alternative has a capturing group; the
-                # bare-JSON alternative does not (Phase 5B fix: bare
-                # content used to raise IndexError -> HTTP 500).
-                obj = _json.loads(m.group(1) if m.groups()
-                                  else m.group(0))
-                name = obj.get("name")
-                known = {t.get("function", {}).get("name") for t in tools}
-                if name in known:
-                    engine_tool_calls = [{
-                        "id": f"call_{uuid.uuid4().hex[:8]}",
-                        "type": "function",
-                        "function": {
-                            "name": name,
-                            "arguments": _json.dumps(obj.get("arguments", obj.get("args", {}))),
-                        },
-                    }]
-                    logger.info("Promoted text tool-call to structured: %s", name)
-            except (ValueError, AttributeError, IndexError):
-                pass
-    return engine_tool_calls
-
-
 class GGUFEngine:
-    """GGUF inference engine with crash protection and diagnostics.
+    """GGUF inference engine using explicit llama-cpp-python runtime contracts.
 
-    Root cause of segfault: unsupported constructor parameters (n_batch,
-    n_ubatch, rope_freq_base, rope_freq_scale) passed to Llama() in
-    llama-cpp-python 0.3.16 on Windows cause native memory corruption.
-    Additional fix: disable mmap on Windows (known segfault with GGUF),
-    validate prompt length before inference, wrap all calls in try/except.
+    Runtime parameters are supplied by the versioned per-model profile. GPU
+    offload requests fail closed when the installed backend lacks the required
+    Vulkan capability; no silent CPU fallback is permitted.
     """
 
     def __init__(
@@ -116,46 +79,95 @@ class GGUFEngine:
             "Loading model from %s (n_ctx=%d, n_threads=%d)",
             model_path, n_ctx, n_threads,
         )
-        try:
-            from llama_cpp import Llama
-        except ImportError as exc:
-            raise RuntimeError(
-                "llama-cpp-python is required to run GGUF inference."
-            ) from exc
-
-        # ── Safe parameters only ──────────────────────────────────────────
-        # Avoid: n_batch, n_ubatch, rope_freq_base, rope_freq_scale
-        # (unsupported in 0.3.16, cause segfault via native memory corruption).
-        kwargs: dict[str, Any] = {
-            "model_path": model_path,
-            "n_ctx": n_ctx,
-            "n_threads": n_threads,
-            "use_mmap": False,            # Windows + mmap = segfault
-            "use_mlock": False,           # safest: no mlock
-            "seed": 42,                    # avoids undefined native state
-            "verbose": False,              # suppress excessive stderr
-        }
-        gpu_layers = os.getenv("NIBLIT_N_GPU_LAYERS", "").strip()
-        if gpu_layers:
-            try:
-                kwargs["n_gpu_layers"] = int(gpu_layers)
-            except (TypeError, ValueError):
-                pass
-
-        logger.info("Llama kwargs: %s", {k: v for k, v in kwargs.items() if k != "model_path"})
-        try:
-            self._llm = Llama(**kwargs)
-        except Exception as exc:
-            logger.error("Llama init failed: %s", exc)
-            raise RuntimeError(f"Model initialization failed: {exc}") from exc
-
+        self._runtime_options = dict(runtime_options or {})
+        configured_threads = self._runtime_options.get("n_threads", n_threads)
         self._model_meta: dict[str, Any] = {
             "file": model_path,
             "n_ctx": n_ctx,
-            "n_threads": n_threads,
+            "n_threads": int(configured_threads),
+            "runtime_options": dict(self._runtime_options),
         }
         self._lock = threading.Lock()
-        logger.info("Model loaded successfully from %s", model_path)
+        try:
+            self._llm = self._create_llama()
+        except Exception as exc:
+            logger.error("Llama init failed: %s", exc)
+            raise RuntimeError(f"Model initialization failed: {exc}") from exc
+        logger.info(
+            "Model loaded successfully from %s (runtime_options=%s)",
+            model_path, self._runtime_options,
+        )
+
+    def _create_llama(self):
+        """Create a model using only supported, explicitly configured parameters."""
+        try:
+            import llama_cpp
+            from llama_cpp import Llama, llama_cpp as native
+        except ImportError as exc:
+            raise RuntimeError("llama-cpp-python is required to run GGUF inference.") from exc
+
+        options = dict(self._runtime_options)
+        allowed = {
+            "n_gpu_layers", "n_threads", "n_batch", "n_ubatch",
+            "rope_freq_base", "rope_freq_scale", "use_mmap",
+            "use_mlock", "seed", "verbose", "gpu_backend",
+        }
+        unknown = set(options) - allowed
+        if unknown:
+            raise ValueError(f"Unsupported GGUF runtime options: {sorted(unknown)}")
+
+        n_threads = int(options.get("n_threads", self._model_meta["n_threads"]))
+        gpu_layers = options.get("n_gpu_layers")
+        if gpu_layers is None:
+            raw_gpu_layers = os.getenv("NIBLIT_N_GPU_LAYERS", "").strip()
+            if raw_gpu_layers:
+                try:
+                    gpu_layers = int(raw_gpu_layers)
+                except ValueError as exc:
+                    raise ValueError("NIBLIT_N_GPU_LAYERS must be an integer") from exc
+
+        gpu_backend = options.get("gpu_backend")
+        if gpu_backend not in (None, "auto", "vulkan", "cuda"):
+            raise ValueError(f"Unsupported GGUF GPU backend: {gpu_backend!r}")
+        if gpu_layers not in (None, 0):
+            if not native.llama_supports_gpu_offload():
+                raise RuntimeError(
+                    "GPU layers were requested, but this llama-cpp-python build "
+                    "does not expose a GPU offload backend."
+                )
+        if gpu_backend == "vulkan":
+            if gpu_layers in (None, 0):
+                raise ValueError("A Vulkan profile requires a nonzero n_gpu_layers value")
+            vulkan_dll = os.path.join(
+                os.path.dirname(llama_cpp.__file__), "lib", "ggml-vulkan.dll",
+            )
+            if not os.path.isfile(vulkan_dll):
+                raise RuntimeError(
+                    "The selected GGUF profile requires Vulkan, but ggml-vulkan.dll "
+                    "is absent from the installed llama-cpp-python package."
+                )
+
+        kwargs: dict[str, Any] = {
+            "model_path": self._model_meta["file"],
+            "n_ctx": self._model_meta["n_ctx"],
+            "n_threads": n_threads,
+            "use_mmap": bool(options.get("use_mmap", True)),
+            "use_mlock": bool(options.get("use_mlock", False)),
+            "seed": int(options.get("seed", 42)),
+            "verbose": bool(options.get("verbose", False)),
+        }
+        for key in ("n_gpu_layers", "n_batch", "n_ubatch", "rope_freq_base", "rope_freq_scale"):
+            if key in options and options[key] is not None:
+                kwargs[key] = options[key]
+        if gpu_layers is not None:
+            kwargs["n_gpu_layers"] = int(gpu_layers)
+
+        logger.info(
+            "Llama runtime contract: backend=%s options=%s",
+            gpu_backend or ("gpu-auto" if gpu_layers not in (None, 0) else "cpu"),
+            {key: value for key, value in kwargs.items() if key != "model_path"},
+        )
+        return Llama(**kwargs)
 
     def _reload_model(self) -> None:
         """Reload the GGUF model to recover from native state corruption.
@@ -165,38 +177,22 @@ class GGUFEngine:
         previous large generation. Reloading creates a fresh context.
         """
         model_path = self._model_meta["file"]
-        n_ctx = self._model_meta["n_ctx"]
-        n_threads = self._model_meta["n_threads"]
-        logger.info("Reloading model: %s", model_path)
-        try:
-            from llama_cpp import Llama
-        except ImportError as exc:
-            raise RuntimeError("llama-cpp-python is required.") from exc
-        kwargs: dict[str, Any] = {
-            "model_path": model_path,
-            "n_ctx": n_ctx,
-            "n_threads": n_threads,
-            "use_mmap": False,
-            "use_mlock": False,
-            "seed": 42,
-            "verbose": False,
-        }
-        gpu_layers = os.getenv("NIBLIT_N_GPU_LAYERS", "").strip()
-        if gpu_layers:
-            try:
-                kwargs["n_gpu_layers"] = int(gpu_layers)
-            except (TypeError, ValueError):
-                pass
+        logger.info("Reloading model with the same versioned runtime contract: %s", model_path)
         with self._lock:
-            self._llm = Llama(**kwargs)
+            self._llm = self._create_llama()
         logger.info("Model reloaded successfully: %s", model_path)
 
     @property
     def metadata(self) -> dict[str, Any]:
         return dict(self._model_meta)
 
-    def _estimate_tokens_rough(self, messages: list[dict[str, str]]) -> int:
-        total = sum(len(m.get("content", "")) for m in messages)
+    def _estimate_tokens_rough(self, messages: list[dict[str, Any]]) -> int:
+        # Include OpenAI tool-call metadata and tool observations in the
+        # context estimate; content-only accounting underestimates agent turns.
+        total = sum(
+            len(json.dumps(message, ensure_ascii=False, separators=(",", ":"), default=str))
+            for message in messages
+        )
         return max(1, total // 4)
 
     def validate_prompt(self, messages: list[dict[str, str]], max_tokens: int) -> None:
@@ -223,15 +219,22 @@ class GGUFEngine:
         self, messages: list[dict[str, str]], temperature: float, max_tokens: int,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any = None,
+        response_format: dict[str, Any] | None = None,
     ) -> ModelEngineResult:
         self.validate_prompt(messages, max_tokens)
 
         safe_messages: list[dict[str, Any]] = []
         for msg in messages:
-            safe_messages.append({
+            normalized = {
                 "role": str(msg.get("role", "user")).strip(),
                 "content": msg.get("content") if msg.get("content") is not None else " ",
-            })
+            }
+            # Preserve the OpenAI chat protocol fields required for a valid
+            # assistant-tool-call -> tool-observation exchange.
+            for field in ("name", "tool_call_id", "tool_calls", "function_call"):
+                if field in msg:
+                    normalized[field] = msg[field]
+            safe_messages.append(normalized)
 
         logger.info(
             "Inference: messages=%d prompt~%d max_tokens=%d temp=%.2f",
@@ -255,8 +258,22 @@ class GGUFEngine:
             }
             if tools:
                 completion_kwargs["tools"] = tools
-                if tool_choice is not None:
-                    completion_kwargs["tool_choice"] = tool_choice
+            if tool_choice is not None:
+                completion_kwargs["tool_choice"] = tool_choice
+            if response_format is not None:
+                response_type = response_format.get("type") if isinstance(response_format, dict) else None
+                if response_type == "json_schema":
+                    schema = (response_format.get("json_schema") or {}).get("schema")
+                    if not isinstance(schema, dict):
+                        raise ValueError("json_schema response_format requires a JSON Schema object")
+                    from llama_cpp import LlamaGrammar
+                    completion_kwargs["grammar"] = LlamaGrammar.from_json_schema(
+                        json.dumps(schema), verbose=False,
+                    )
+                elif response_type == "json_object":
+                    completion_kwargs["response_format"] = response_format
+                else:
+                    raise ValueError(f"Unsupported GGUF response_format type: {response_type!r}")
             try:
                 response = self._llm.create_chat_completion(
                 **completion_kwargs,
@@ -268,11 +285,11 @@ class GGUFEngine:
                     logger.info("Attempting model reload after decode error...")
                     try:
                         self._reload_model()
+                        # Retry the identical request contract after a fresh
+                        # native context. Never silently drop tool schemas,
+                        # function selection or structured-output constraints.
                         response = self._llm.create_chat_completion(
-                            messages=safe_messages,
-                            temperature=temperature,
-                            max_tokens=max_tokens,
-                            stream=False,
+                            **completion_kwargs,
                         )
                     except Exception as retry_exc:
                         logger.error("Retry after reload failed: %s", retry_exc)
@@ -298,8 +315,10 @@ class GGUFEngine:
             choice = choices[0]
             message = choice.get("message") if isinstance(choice, dict) else None
             text = message.get("content") if isinstance(message, dict) else None
+            # Only native structured tool_calls are executable. Text that
+            # resembles JSON is ordinary model content, never promoted to a
+            # capability invocation by a regex compatibility layer.
             engine_tool_calls = message.get("tool_calls") if isinstance(message, dict) else None
-            engine_tool_calls = normalize_tool_calls(text,engine_tool_calls,tools)
             if not isinstance(text, str) and not engine_tool_calls:
                 raise HTTPException(status_code=502, detail={"error": "invalid_response", "message": "message.content must be a string."})
             usage = response.get("usage")
@@ -326,6 +345,8 @@ class ModelManager:
         # n_ctx; overridden per model by the local GGUF registry so every model
         # gets its own realistic budget instead of a blanket 16384.
         self._model_context_limits: dict[str, int] = {}
+        # Explicit per-model backend/batch/thread profiles from LocalModelSpec.
+        self._model_runtime_options: dict[str, dict[str, Any]] = {}
         # Eager resident model ids kept loaded (primary) to avoid reload hot path.
         self._resident_models: set[str] = set()
         # last_used (loading-epoch seconds) per model for truthful residency reporting.
@@ -411,6 +432,8 @@ class ModelManager:
             for mid, spec in specs.items():
                 ctx = getattr(spec, "runtime_context_limit", 0) or self._n_ctx
                 self._model_context_limits[mid] = max(256, int(ctx))
+                runtime_options = getattr(spec, "runtime_options", {}) or {}
+                self._model_runtime_options[mid] = dict(runtime_options)
                 if getattr(spec, "recommended_role", "") == "primary":
                     self._resident_models.add(mid)
                 self._model_map.setdefault(mid, getattr(spec, "path", ""))
@@ -421,6 +444,13 @@ class ModelManager:
                 {k: v for k, v in self._model_context_limits.items()},
                 sorted(self._resident_models),
             )
+
+    def runtime_options_for_model(self, model_id: str) -> dict[str, Any]:
+        """Return global defaults merged with the model's explicit profile."""
+        with self._lock:
+            options = dict(self._runtime_options)
+            options.update(self._model_runtime_options.get(model_id, {}))
+            return options
 
     def model_context_limit(self, model_id: str) -> int:
         with self._lock:
@@ -444,6 +474,10 @@ class ModelManager:
             raise HTTPException(status_code=400, detail="No model provided.")
         # Known canonical model -> exact.
         if model_id in model_keys:
+            if model_id == 'qwen2.5-coder-14b':
+                from app.sidecar_gguf import sidecar_ready
+                if not sidecar_ready():
+                    raise HTTPException(status_code=503, detail='Selected 14B model service is offline')
             return model_id
         # Truthful alias resolution (llama3 -> llama3.2-1b, never Qwen).
         alias_target = (
@@ -452,6 +486,10 @@ class ModelManager:
             else model_id
         )
         if alias_target in model_keys:
+            if alias_target == 'qwen2.5-coder-14b':
+                from app.sidecar_gguf import sidecar_ready
+                if not sidecar_ready():
+                    raise HTTPException(status_code=503, detail='Selected 14B model service is offline')
             return alias_target
         if is_known_alias(model_id):
             # Alias known but its target model file is missing.
@@ -473,6 +511,9 @@ class ModelManager:
         return previous or ""
 
     def _engine_type(self, model_id):
+        if model_id == 'qwen2.5-coder-14b':
+            from app.sidecar_gguf import Sidecar14BEngine
+            return Sidecar14BEngine
         if os.getenv('NIBLIT_CLOUD_SHARED_GGUF','0')=='1' and model_id=='qwen2.5-coder-3b':
             from app.shared_gguf import SharedGGUFEngine
             return SharedGGUFEngine
@@ -483,6 +524,7 @@ class ModelManager:
             if model_id not in self._model_map:
                 raise HTTPException(status_code=404, detail=f"Unknown model: {model_id}")
             model_path = self._model_map[model_id]
+        runtime_options = self.runtime_options_for_model(model_id)
         if not os.path.isfile(model_path):
             raise HTTPException(status_code=404, detail=f"Model file not found: {model_path}")
         try:
@@ -490,7 +532,7 @@ class ModelManager:
                 model_path=model_path,
                 n_ctx=self._n_ctx,
                 n_threads=self._n_threads,
-                runtime_options=self._runtime_options,
+                runtime_options=runtime_options,
             )
         except RuntimeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -500,7 +542,9 @@ class ModelManager:
         return True
 
     def list_models(self) -> list[dict[str, str]]:
-        return [{"id": model_id, "object": "model"} for model_id in self._model_map]
+        from app.sidecar_gguf import SIDECAR_MODEL, sidecar_ready
+        return [{"id": model_id, "object": "model"} for model_id in self._model_map
+                if model_id != SIDECAR_MODEL or sidecar_ready()]
 
     def get_model(self, model_id: str) -> dict[str, str]:
         if model_id not in self._model_map:
@@ -522,19 +566,21 @@ class ModelManager:
         self, model_id: str, messages: list[dict[str, str]], temperature: float, max_tokens: int,
         tools: list[dict[str, Any]] | None = None,
         tool_choice: Any = None,
+        response_format: dict[str, Any] | None = None,
     ) -> ModelEngineResult:
         # Resolve the per-model context limit BEFORE taking the manager lock.
         # model_context_limit() acquires the same non-reentrant threading.Lock,
         # so calling it inside the critical section below self-deadlocked
         # every cold-engine request (the "inference hang").
         ctx_limit = self.model_context_limit(model_id)
+        runtime_options = self.runtime_options_for_model(model_id)
         with self._lock:
             if model_id not in self._engines:
                 self._engines[model_id] = self._engine_type(model_id)(
                     model_path=self._model_map[model_id],
                     n_ctx=ctx_limit,
                     n_threads=self._n_threads,
-                    runtime_options=self._runtime_options,
+                    runtime_options=runtime_options,
                 )
                 self._model_last_used[model_id] = time.time()
             self._model_last_used[model_id] = time.time()
@@ -546,8 +592,9 @@ class ModelManager:
         )
         try:
             result = engine.chat(
-                messages=plan["messages"], temperature=temperature, max_tokens=plan["effective_max_tokens"],
-                tools=tools, tool_choice=tool_choice,
+                messages=plan["messages"], temperature=temperature,
+                max_tokens=plan["effective_max_tokens"], tools=tools,
+                tool_choice=tool_choice, response_format=response_format,
             )
         except (RuntimeError, ValueError, MemoryError) as exc:
             logger.error("Inference error for model %s: %s", model_id, exc)
@@ -580,11 +627,11 @@ class ModelManager:
     def _estimate_tokens(self, messages: list[dict[str, str]]) -> int:
         total_chars = 0
         for msg in messages:
-            total_chars += (
-                len(msg.get("content", ""))
-                + len(msg.get("role", ""))
-                + _MESSAGE_OVERHEAD_CHARS
-            )
+            # Serialize the complete message contract so tool_calls,
+            # tool_call_id, function arguments and names consume context budget.
+            total_chars += len(json.dumps(
+                msg, ensure_ascii=False, separators=(",", ":"), default=str,
+            )) + _MESSAGE_OVERHEAD_CHARS
         return max(1, total_chars // self._char_to_token_ratio)
 
     def _prepare_inference(self, messages: list[dict[str, str]], max_tokens: int, model_id: str | None = None, tools=None) -> dict[str, Any]:
@@ -652,7 +699,8 @@ class ChatCompletionRequest(BaseModel):
     stream: bool = False
     stop: list[str] | None = None
     tools: list[dict[str, Any]] | None = None
-    tool_choice: str | None = None
+    tool_choice: str | dict[str, Any] | None = None
+    response_format: dict[str, Any] | None = None
     intent: str | None = None
     execution_mode: str | None = None
     coherence_score: float | None = None
@@ -1124,6 +1172,7 @@ def create_app(model_manager: Any | None = None, config: Any | None = None) -> F
             max_tokens=pre.get("effective_max_tokens", payload.max_tokens),
             tools=payload.tools,
             tool_choice=payload.tool_choice,
+            response_format=payload.response_format,
         )
         end_ms = time.perf_counter() * 1000
         latency_ms = end_ms - start_ms

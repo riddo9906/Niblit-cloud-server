@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 DEFAULT_GGUF_DIR = str(Path.home() / "llama_migration" / "models")
 
 PRIMARY_MODEL_ID = "qwen2.5-coder-3b"
+LARGE_CODER_MODEL_ID = "qwen2.5-coder-14b"
 SUMMARIZER_MODEL_ID = "llama3.2-1b"
 CONTEXT_MODEL_ID = "qwen2.5-0.5b"
 
@@ -36,12 +37,44 @@ CONTEXT_MODEL_ID = "qwen2.5-0.5b"
 # resource decision, not a claim about the models' maximum support.
 DEFAULT_RUNTIME_CONTEXT = {
     PRIMARY_MODEL_ID: 16384,
+    LARGE_CODER_MODEL_ID: 2048,  # Separate 14B sidecar starts at a measured 2K context.
     SUMMARIZER_MODEL_ID: 8192,
     CONTEXT_MODEL_ID: 4096,
 }
 
+# Measured local RX 580 Vulkan profiles. These are explicit per-model runtime
+# contracts, not a global GPU-layer guess. The 14B model is externally resident
+# and receives its own sidecar profile in that service's launch configuration.
+DEFAULT_RUNTIME_OPTIONS: dict[str, dict[str, Any]] = {
+    PRIMARY_MODEL_ID: {
+        "gpu_backend": "vulkan",
+        "n_gpu_layers": -1,
+        "n_threads": 6,
+        "n_batch": 128,
+        "n_ubatch": 128,
+        "use_mmap": True,
+    },
+    SUMMARIZER_MODEL_ID: {
+        "gpu_backend": "vulkan",
+        "n_gpu_layers": -1,
+        "n_threads": 4,
+        "n_batch": 128,
+        "n_ubatch": 128,
+        "use_mmap": True,
+    },
+    CONTEXT_MODEL_ID: {
+        "gpu_backend": "vulkan",
+        "n_gpu_layers": -1,
+        "n_threads": 4,
+        "n_batch": 128,
+        "n_ubatch": 128,
+        "use_mmap": True,
+    },
+}
+
 # Filename matchers, checked case-insensitively against *.gguf names.
 _MATCHERS: list[tuple[str, tuple[str, ...]]] = [
+    (LARGE_CODER_MODEL_ID, ("qwen2.5-coder", "14b")),
     (PRIMARY_MODEL_ID, ("qwen2.5-coder", "3b")),
     (SUMMARIZER_MODEL_ID, ("llama-3.2", "1b")),
     (SUMMARIZER_MODEL_ID, ("llama3.2", "1b")),
@@ -53,6 +86,8 @@ ROLE_ALIASES: dict[str, str] = {
     "primary": PRIMARY_MODEL_ID,
     "local": PRIMARY_MODEL_ID,
     "coder": PRIMARY_MODEL_ID,
+    "large-coder": LARGE_CODER_MODEL_ID,
+    "coder-14b": LARGE_CODER_MODEL_ID,
     "small-summary": SUMMARIZER_MODEL_ID,
     "summarizer": SUMMARIZER_MODEL_ID,
     "small-context": CONTEXT_MODEL_ID,
@@ -65,6 +100,7 @@ ROLE_ALIASES: dict[str, str] = {
 
 RECOMMENDED_ROLE = {
     PRIMARY_MODEL_ID: "primary",
+    LARGE_CODER_MODEL_ID: "large-coding-assistant",
     SUMMARIZER_MODEL_ID: "summarization-agent",
     CONTEXT_MODEL_ID: "context-agent",
 }
@@ -80,6 +116,7 @@ class LocalModelSpec:
     quantization: str = ""
     file_size_bytes: int = 0
     runtime_context_limit: int = 4096
+    runtime_options: dict[str, Any] = field(default_factory=dict)
     recommended_role: str = ""
     capabilities: dict[str, Any] = field(default_factory=dict)
     available: bool = False
@@ -95,6 +132,7 @@ class LocalModelSpec:
             "quantization": self.quantization,
             "file_size_bytes": self.file_size_bytes,
             "runtime_context_limit": self.runtime_context_limit,
+            "runtime_options": dict(self.runtime_options),
             "recommended_role": self.recommended_role,
             "capabilities": dict(self.capabilities),
             "available": self.available,
@@ -123,7 +161,7 @@ def _derive_metadata(filename: str) -> dict[str, str]:
         else "qwen2.5"
     )
     parameter_size = (
-        "3B" if "3b" in lowered else "1B" if "1b" in lowered else "0.5B" if "0.5b" in lowered else "unknown"
+        "14B" if "14b" in lowered else "3B" if "3b" in lowered else "1B" if "1b" in lowered else "0.5B" if "0.5b" in lowered else "unknown"
     )
     quant = "Q4_K_M" if "q4_k_m" in lowered else "unknown"
     return {"family": family, "parameter_size": parameter_size, "quantization": quant}
@@ -168,6 +206,7 @@ def discover_local_models(directory: str | None = None) -> dict[str, LocalModelS
             quantization=meta["quantization"],
             file_size_bytes=size_bytes,
             runtime_context_limit=DEFAULT_RUNTIME_CONTEXT.get(canonical_id, 4096),
+            runtime_options=dict(DEFAULT_RUNTIME_OPTIONS.get(canonical_id, {})),
             recommended_role=RECOMMENDED_ROLE.get(canonical_id, "general"),
             # File present; executability is proven on first actual load.
             available=True,

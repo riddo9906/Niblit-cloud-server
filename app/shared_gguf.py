@@ -10,8 +10,8 @@ delegated_token=ContextVar('cloud_delegated_token',default=None)
 
 class SharedGGUFEngine:
     def __init__(self, **kwargs): pass
-    def chat(self,messages,temperature,max_tokens,tools=None,tool_choice=None):
-        from app.main import ModelEngineResult, normalize_tool_calls
+    def chat(self,messages,temperature,max_tokens,tools=None,tool_choice=None,response_format=None):
+        from app.main import ModelEngineResult
         key=Path(os.environ['NIBLIT_CLOUD_GGUF_KEY_FILE']).read_text().strip()
         if len(key)<32:raise HTTPException(503,'Shared model authentication unavailable')
         headers={'Authorization':'Bearer '+key}
@@ -29,11 +29,12 @@ class SharedGGUFEngine:
                 body={'model':'qwen2.5-coder-3b','messages':messages,'temperature':temperature,'max_tokens':max_tokens,'stream':False}
                 if tools:body['tools']=tools
                 if tool_choice is not None:body['tool_choice']=tool_choice
+                if response_format is not None:body['response_format']=response_format
                 response=client.post('http://127.0.0.1:8766/v1/chat/completions',headers=headers,json=body,timeout=240)
                 response.raise_for_status();data=response.json();choice=data['choices'][0];message=choice['message']
                 check(client.post(authority+'delegate',headers=headers,json={'token':parent,'request_id':job,'complete':True}));claimed=False
                 if owned:check(client.post(authority+'finish',headers=headers,json={'token':parent}))
-                return ModelEngineResult(text=message.get('content') or '',finish_reason=choice.get('finish_reason','stop'),usage=data.get('usage'),tool_calls=normalize_tool_calls(message.get('content'),message.get('tool_calls'),tools))
+                return ModelEngineResult(text=message.get('content') or '',finish_reason=choice.get('finish_reason','stop'),usage=data.get('usage'),tool_calls=message.get('tool_calls'))
             except BaseException as exc:
                 rejected=isinstance(exc,httpx.HTTPStatusError) and exc.response.status_code in (400,401,403,404,413,422)
                 # No retry/fallback: a lost completion may still be generating.

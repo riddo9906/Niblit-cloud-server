@@ -1,4 +1,8 @@
-import json,httpx,pytest
+import json
+import threading
+import httpx
+import pytest
+
 from app.shared_gguf import SharedGGUFEngine,delegated_token
 from fastapi import HTTPException
 
@@ -74,12 +78,98 @@ def test_tool_schemas_consume_context_without_being_removed():
     assert error.value.status_code==413
 
 
-def test_shared_and_embedded_engines_share_existing_text_tool_normalization():
-    from app.main import normalize_tool_calls
-    tools=[{'type':'function','function':{'name':'runtime_status'}}]
-    for content in ('{"name":"runtime_status","arguments":{}}','```json\n{"name":"runtime_status","args":{}}\n```'):
-        calls=normalize_tool_calls(content,None,tools)
-        assert calls[0]['function']['name']=='runtime_status'
-        assert json.loads(calls[0]['function']['arguments'])=={}
-    assert normalize_tool_calls('{"name":"unregistered","arguments":{}}',None,tools) is None
-    assert normalize_tool_calls('{"name":"runtime_status","arguments":{}}',None,None) is None
+def test_chat_request_accepts_native_tool_choice_and_json_response_format():
+    from app.main import ChatCompletionRequest
+    choice = {"type": "function", "function": {"name": "runtime_status"}}
+    response_format = {"type": "json_schema", "json_schema": {"name": "planner", "schema": {"type": "object"}}}
+    request = ChatCompletionRequest(
+        model="qwen2.5-coder-3b",
+        messages=[{"role": "user", "content": "status"}],
+        tool_choice=choice,
+        response_format=response_format,
+    )
+    assert request.tool_choice == choice
+    assert request.response_format == response_format
+
+
+def test_embedded_engine_preserves_tool_exchange_and_never_promotes_text_json():
+    from app.main import GGUFEngine
+    tools = [{"type": "function", "function": {"name": "runtime_status"}}]
+    call = {"id": "call_1", "type": "function", "function": {
+        "name": "runtime_status", "arguments": "{}"}}
+    content = '```json\n{"name":"runtime_status","arguments":{}}\n```'
+
+    class FakeLlama:
+        def create_chat_completion(self, **kwargs):
+            self.kwargs = kwargs
+            return {"choices": [{"message": {"content": content, "tool_calls": None},
+                                 "finish_reason": "stop"}]}
+
+    engine = GGUFEngine.__new__(GGUFEngine)
+    engine._model_meta = {"n_ctx": 4096}
+    engine._lock = threading.Lock()
+    engine._llm = FakeLlama()
+    messages = [
+        {"role": "assistant", "content": "", "tool_calls": [call]},
+        {"role": "tool", "tool_call_id": "call_1", "name": "runtime_status",
+         "content": '{"status":"ok"}'},
+    ]
+    choice = {"type": "function", "function": {"name": "runtime_status"}}
+    response_format = {"type": "json_object"}
+    result = engine.chat(messages, 0.0, 64, tools=tools,
+                         tool_choice=choice, response_format=response_format)
+
+    assert result.text == content
+    assert result.tool_calls is None
+    assert engine._llm.kwargs["messages"][0]["tool_calls"] == [call]
+    assert engine._llm.kwargs["messages"][1]["tool_call_id"] == "call_1"
+    assert engine._llm.kwargs["tool_choice"] == choice
+    assert engine._llm.kwargs["response_format"] == response_format
+
+
+def test_embedded_engine_compiles_json_schema_to_native_grammar():
+    from app.main import GGUFEngine
+    schema = {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": ["tool"]},
+            "tool_name": {"type": "string", "enum": ["runtime_status"]},
+            "reason": {"type": "string"},
+            "final_answer": {"type": "null"},
+        },
+        "required": ["action", "tool_name", "reason", "final_answer"],
+        "additionalProperties": False,
+    }
+
+    class FakeLlama:
+        def create_chat_completion(self, **kwargs):
+            self.kwargs = kwargs
+            return {"choices": [{"message": {"content": json.dumps({"action": "tool"}),
+                                             "tool_calls": None},
+                                 "finish_reason": "stop"}]}
+
+    engine = GGUFEngine.__new__(GGUFEngine)
+    engine._model_meta = {"n_ctx": 4096}
+    engine._lock = threading.Lock()
+    engine._llm = FakeLlama()
+    result = engine.chat(
+        [{"role": "user", "content": "choose a tool"}], 0.0, 64,
+        response_format={"type": "json_schema",
+                         "json_schema": {"name": "planner", "schema": schema}},
+    )
+    assert "grammar" in engine._llm.kwargs
+    assert "response_format" not in engine._llm.kwargs
+    assert result.text == json.dumps({"action": "tool"})
+
+
+def test_shared_engine_forwards_native_tool_choice_and_response_format(monkeypatch, tmp_path):
+    calls = setup(monkeypatch, tmp_path)
+    schema = {"type": "function", "function": {"name": "runtime_status",
+        "description": "read-only", "parameters": {"type": "object", "properties": {}}}}
+    choice = {"type": "function", "function": {"name": "runtime_status"}}
+    response_format = {"type": "json_object"}
+    SharedGGUFEngine().chat([], 0, 8, tools=[schema], tool_choice=choice,
+                            response_format=response_format)
+    inference = next(call[2] for call in calls if call[0] == 8766)
+    assert inference["tool_choice"] == choice
+    assert inference["response_format"] == response_format
