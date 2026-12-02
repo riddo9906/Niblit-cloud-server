@@ -207,7 +207,12 @@ class TestLeanBridge:
 
 
 class TestGGUFValidator:
-    """Test GGUF validator."""
+    """Test GGUF validator fail-closed behaviour.
+
+    Detailed success, rejection, timeout and malformed-response paths live in
+    test_r16_gguf_fail_closed.py; this class pins the pipeline-facing contract
+    that absent evidence never produces an approval.
+    """
 
     def test_singleton(self):
         from app.trading.gguf_validator import get_gguf_validator
@@ -215,7 +220,7 @@ class TestGGUFValidator:
         v2 = get_gguf_validator()
         assert v1 is v2
 
-    def test_validate_default_fallback(self):
+    def test_validate_without_market_evidence_is_rejected(self):
         from app.trading.gguf_validator import get_gguf_validator
         validator = get_gguf_validator()
         proposal = TradeProposal(
@@ -223,15 +228,16 @@ class TestGGUFValidator:
             stop_loss=49000.0, take_profit=55000.0, confidence=0.75,
         )
         result = validator.validate(proposal)
-        assert result.approved  # Default approval
-        # May be model_unavailable or parse_error depending on test env
-        assert len(result.warnings) >= 0
+        assert result.approved is False
+        assert result.status in ("missing_evidence", "model_unavailable")
+        assert result.reason
 
     def test_status(self):
         from app.trading.gguf_validator import get_gguf_validator
         validator = get_gguf_validator()
         status = validator.status()
         assert "validation_count" in status
+        assert status["fail_closed"] is True
 
 
 class TestRiskEngine:
@@ -284,7 +290,12 @@ class TestTradeIntentFactory:
         f2 = get_trade_intent_factory()
         assert f1 is f2
 
-    def test_create_approved(self):
+    def test_create_without_sizing_is_not_approved(self):
+        """R16.1: there is no permitted volume without a sizing decision.
+
+        Approval used to be possible with no position size at all, which is how
+        a stake/price division could reach the execution adapter.
+        """
         from app.trading.trade_intent import get_trade_intent_factory
         factory = get_trade_intent_factory()
         proposal = TradeProposal(
@@ -294,8 +305,89 @@ class TestTradeIntentFactory:
         validation = GGUFValidation(approved=True, confidence=0.8, risk_level="low")
         risk = RiskAssessment(allowed=True, recommended_stake=1000.0)
         intent = factory.create(proposal, validation, risk)
+        assert not intent.approved
+        assert intent.execution_authorized is False
+        assert intent.authority_reason == "sizing_not_approved"
+        assert intent.quantity == 0.0
+
+    def test_create_approved_with_a_sizing_decision(self):
+        """Quantity is the sizing decision's permitted volume, nothing else."""
+        from app.trading.fx_sizing import (
+            AccountEvidence,
+            Conversions,
+            SizingLimits,
+            SizingPortfolio,
+            SizingRequest,
+            get_sizing_engine,
+        )
+        from app.trading.instrument_spec import InstrumentSpec
+        from app.trading.trade_intent import get_trade_intent_factory
+
+        observed_at = float(int(time.time()))
+        instrument = InstrumentSpec.from_broker_payload(
+            {
+                "name": "EURUSDm", "currency_base": "EUR", "currency_profit": "USD",
+                "currency_margin": "EUR", "trade_contract_size": 100000.0,
+                "volume_min": 0.01, "volume_max": 200.0, "volume_step": 0.01,
+                "trade_tick_size": 1e-05, "trade_tick_value": 1.0,
+                "point": 1e-05, "digits": 5, "trade_mode": 4,
+                "trade_calc_mode": 0, "trade_stops_level": 0,
+            },
+            symbol="EURUSDm", observed_at=observed_at, source="mt5_symbol_info",
+        )
+        decision = get_sizing_engine().size(
+            SizingRequest(
+                source_proposal_id="p1", symbol="EURUSDm", side="long",
+                entry_price=1.09826, stop_loss=1.09326,
+                instrument=instrument,
+                account=AccountEvidence(
+                    identity="acc", currency="USD", environment="demo",
+                    equity=100000.0, balance=100000.0, free_margin=100000.0,
+                    used_margin=0.0, leverage=2.0, observed_at=observed_at,
+                ),
+                conversions=Conversions(), risk_percent=0.005,
+                price_observed_at=observed_at, portfolio=SizingPortfolio(),
+                limits=SizingLimits(max_risk_amount=25.0), now=observed_at,
+            )
+        )
+        assert decision.permitted_volume == pytest.approx(0.05)
+
+        proposal = TradeProposal(
+            symbol="EURUSDm", side="long", entry_price=1.09826,
+            stop_loss=1.09326, take_profit=1.11, confidence=0.75,
+        )
+        validation = GGUFValidation(approved=True, confidence=0.8, risk_level="low")
+        risk = RiskAssessment(allowed=True, recommended_stake=1000.0)
+        intent = get_trade_intent_factory().create(
+            proposal, validation, risk, sizing=decision
+        )
         assert intent.approved
-        assert intent.symbol == "BTC/USDT"
+        assert intent.quantity == pytest.approx(0.05)
+        assert intent.sizing_decision_id == decision.sizing_decision_id
+        assert dict(intent.authority_stages)["sizing"] == "approved"
+
+    def test_rejected_sizing_blocks_an_otherwise_approved_trade(self):
+        from types import SimpleNamespace
+        from app.trading.trade_intent import get_trade_intent_factory
+
+        proposal = TradeProposal(
+            symbol="EURUSDm", side="long", entry_price=1.09826,
+            stop_loss=1.09326, take_profit=1.11, confidence=0.75,
+        )
+        validation = GGUFValidation(approved=True, confidence=0.8, risk_level="low")
+        risk = RiskAssessment(allowed=True, recommended_stake=1000.0)
+        rejected = SimpleNamespace(
+            within_budget=False, permitted_volume=0.0,
+            sizing_decision_id="size-x", instrument_spec_id="spec-x",
+            account_evidence_id="acct-x", account_currency="USD",
+        )
+        intent = get_trade_intent_factory().create(
+            proposal, validation, risk, sizing=rejected
+        )
+        assert not intent.approved
+        assert intent.quantity == 0.0
+        assert dict(intent.authority_stages)["sizing"] == "rejected"
+        assert dict(intent.authority_stages)["risk"] == "rejected"
 
     def test_create_rejected(self):
         from app.trading.trade_intent import get_trade_intent_factory
@@ -399,34 +491,86 @@ class TestTradingPipeline:
 
 
 class TestTradingAPI:
-    """Test trading API endpoints."""
+    """Trading API requires an operator bearer token.
 
-    def test_market_state_endpoint(self, client):
-        response = client.get("/trading/market/state")
-        assert response.status_code == 200
+    Endpoints are disabled (503) until NIBLIT_TRADING_API_TOKEN is configured,
+    and unauthorised callers receive 401 before any handler runs.
+    """
 
-    def test_market_snapshot_endpoint(self, client):
-        response = client.get("/trading/market/snapshot?symbol=BTC/USDT&timeframe=1h")
-        assert response.status_code in (200, 404)
+    @pytest.fixture(autouse=True)
+    def _no_token(self, monkeypatch):
+        # Both names the boundary accepts, plus a configuration rebuild: a
+        # config cached while another test had a token would otherwise answer
+        # 401 for a deployment that has no token configured at all.
+        monkeypatch.delenv("NIBLIT_TRADING_API_TOKEN", raising=False)
+        monkeypatch.delenv("NIBLIT_TRADING_SERVICE_TOKEN", raising=False)
+        from app.config import reset_config
 
-    def test_portfolio_endpoint(self, client):
-        response = client.get("/trading/portfolio")
-        assert response.status_code == 200
+        reset_config()
 
-    def test_trades_open_endpoint(self, client):
-        response = client.get("/trading/trades/open")
-        assert response.status_code == 200
+    @pytest.fixture
+    def authed_client(self, app, monkeypatch):
+        token = "r" * 40
+        monkeypatch.setenv("NIBLIT_TRADING_API_TOKEN", token)
+        return TestClient(app, headers={"Authorization": f"Bearer {token}"})
 
-    def test_trades_history_endpoint(self, client):
-        response = client.get("/trading/trades/history")
-        assert response.status_code == 200
+    @pytest.mark.parametrize(
+        "method,path",
+        [
+            ("post", "/trading/pipeline/pause"),
+            ("post", "/trading/pipeline/resume"),
+            ("post", "/trading/trade/proposal?symbol=BTC/USDT"),
+        ],
+    )
+    def test_control_routes_disabled_without_configured_token(self, client, method, path):
+        # Control-plane authority always needs a configured token; observation
+        # (below) does not, because reading state cannot trade.
+        response = getattr(client, method)(path)
+        assert response.status_code == 503
+        assert response.json()["code"] == "service_auth_unconfigured"
 
-    def test_trade_proposal_endpoint(self, client):
-        response = client.post("/trading/trade/proposal?symbol=BTC/USDT&timeframe=1h")
-        assert response.status_code == 200
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/trading/market/state",
+            "/trading/portfolio",
+            "/trading/trades/open",
+            "/trading/trades/history",
+            "/trading/risk/status",
+            "/trading/pipeline/status",
+            "/trading/feedback/statistics",
+            "/trading/proposals/history",
+            "/trading/validations/history",
+            "/trading/intents/history",
+            "/trading/health",
+        ],
+    )
+    def test_read_routes_stay_available_to_loopback(self, client, path):
+        assert client.get(path).status_code == 200
 
-    def test_trade_validate_endpoint(self, client):
-        response = client.post("/trading/trade/validate", json={
+    def test_unauthorized_pause_does_not_pause_pipeline(self, client, monkeypatch):
+        from app.trading.pipeline import get_trading_pipeline
+        monkeypatch.setenv("NIBLIT_TRADING_API_TOKEN", "s" * 40)
+        pipeline = get_trading_pipeline()
+        pipeline.resume()
+        response = client.post("/trading/pipeline/pause")
+        assert response.status_code == 401
+        assert pipeline.is_paused is False
+
+    def test_market_state_endpoint(self, authed_client):
+        assert authed_client.get("/trading/market/state").status_code == 200
+
+    def test_portfolio_endpoint(self, authed_client):
+        assert authed_client.get("/trading/portfolio").status_code == 200
+
+    def test_pipeline_status_endpoint(self, authed_client):
+        assert authed_client.get("/trading/pipeline/status").status_code == 200
+
+    def test_health_endpoint(self, authed_client):
+        assert authed_client.get("/trading/health").status_code == 200
+
+    def test_trade_validate_endpoint_is_fail_closed(self, authed_client):
+        response = authed_client.post("/trading/trade/validate", json={
             "symbol": "BTC/USDT",
             "side": "long",
             "entry_price": 50000.0,
@@ -436,9 +580,13 @@ class TestTradingAPI:
             "confidence": 0.75,
         })
         assert response.status_code == 200
+        payload = response.json()
+        # No market snapshot, market state or portfolio was supplied.
+        assert payload["approved"] is False
+        assert payload["status"] in ("missing_evidence", "model_unavailable")
 
-    def test_trade_execute_endpoint(self, client):
-        response = client.post("/trading/trade/execute", json={
+    def test_trade_execute_endpoint_requires_ticket(self, authed_client):
+        response = authed_client.post("/trading/trade/execute", json={
             "symbol": "BTC/USDT",
             "side": "long",
             "quantity": 0.1,
@@ -449,37 +597,6 @@ class TestTradingAPI:
             "approved": True,
         })
         assert response.status_code == 200
-
-    def test_risk_status_endpoint(self, client):
-        response = client.get("/trading/risk/status")
-        assert response.status_code == 200
-
-    def test_pipeline_status_endpoint(self, client):
-        response = client.get("/trading/pipeline/status")
-        assert response.status_code == 200
-
-    def test_pipeline_pause_resume(self, client):
-        response = client.post("/trading/pipeline/pause")
-        assert response.status_code == 200
-        response = client.post("/trading/pipeline/resume")
-        assert response.status_code == 200
-
-    def test_feedback_statistics_endpoint(self, client):
-        response = client.get("/trading/feedback/statistics")
-        assert response.status_code == 200
-
-    def test_proposals_history_endpoint(self, client):
-        response = client.get("/trading/proposals/history")
-        assert response.status_code == 200
-
-    def test_validations_history_endpoint(self, client):
-        response = client.get("/trading/validations/history")
-        assert response.status_code == 200
-
-    def test_intents_history_endpoint(self, client):
-        response = client.get("/trading/intents/history")
-        assert response.status_code == 200
-
-    def test_trading_health_endpoint(self, client):
-        response = client.get("/trading/health")
-        assert response.status_code == 200
+        payload = response.json()
+        assert payload["status"] == "execution_blocked"
+        assert payload["execution_authorized"] is False

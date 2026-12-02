@@ -1,0 +1,26 @@
+# Native Windows Cloud API dependencies.
+# Intentionally excludes llama-cpp-python: inference is delegated to the
+# existing, supervised llama.cpp build at %USERPROFILE%\llama_migration\llama.cpp.
+# Intentionally excludes pytest: tests are installed/run separately.
+#
+# Security floors (do not lower):
+#   CVE-2026-48818 / GHSA-wqp7-x3pw-xc5r - Starlette StaticFiles resolves a
+#   UNC path with os.path.realpath on Windows, opening an outbound SMB connect
+#   and leaking the service account's NTLMv2 hash before the containment check
+#   rejects the request. Fixed in starlette 1.1.0. FastAPI must therefore be
+#   >= 0.136.3, the first release that admits the patched Starlette
+#   (PYSEC-2026-248/249 additionally require starlette >= 1.3.1).
+#   pip >= 26.2.0 is required so the resolver honours the hardened pins.
+#
+# Starlette is intentionally not pinned here: FastAPI owns its compatible
+# range, so pinning it directly is how a future FastAPI bump gets blocked by a
+# stale transitive pin. The exact resolved version stays locked in
+# requirements.native-windows.lock.txt.
+fastapi==0.165.0
+pip>=26.2.0
+uvicorn==0.35.0
+gguf==0.19.0
+httpx==0.28.1
+jsonschema==4.26.0
+opentelemetry-sdk==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2

@@ -24,8 +24,14 @@ sys.path.insert(0,str(CORE))
 from modules.trading_desk import Desk, Intent, create_app as core_app
 
 
+# The Cloud trading prefix is bearer-authenticated. This harness owns its token so
+# it does not depend on another test's environment or on ambient configuration.
+TRADING_TOKEN='e'*48
+
+
 @pytest.fixture
 def boundary(tmp_path,monkeypatch):
+    monkeypatch.setenv('NIBLIT_TRADING_API_TOKEN',TRADING_TOKEN)
     config=dict(dry_run=True,state='running',exchange='fixture',strategy='Fixture',
         timeframe='5m',force_entry_enable=True,max_open_trades=3)
     state={'positions':[],'writes':[],'ambiguous':False}
@@ -49,7 +55,8 @@ def boundary(tmp_path,monkeypatch):
     headers={'origin':'http://127.0.0.1:8767','x-desk-token':token}
     adapter=FreqtradeAdapter();adapter._enabled=True
     monkeypatch.setattr('app.trading.freqtrade_adapter.get_freqtrade_adapter',lambda:adapter)
-    app=FastAPI();app.include_router(router);cloud=TestClient(app)
+    app=FastAPI();app.include_router(router)
+    cloud=TestClient(app,headers={'Authorization':'Bearer '+TRADING_TOKEN})
     import server as core_server
     core_available=[True]
     monkeypatch.setattr(core_server,'get_core',lambda:object() if core_available[0] else None)
@@ -67,8 +74,17 @@ def boundary(tmp_path,monkeypatch):
             response=core.post('/api/cloud/confirm',json=json.loads(request.content),
                 headers={'origin':request.headers['origin'],'x-desk-token':request.headers['x-desk-token']})
         return httpx.Response(response.status_code,json=response.json())
-    monkeypatch.setattr(httpx,'Client',lambda **kwargs:original(
-        base_url=kwargs['base_url'],transport=httpx.MockTransport(transport)))
+    # Both hops are local HTTP calls that must be answered from this process:
+    # Cloud -> Core's confirmation gateway (:5000) and Core -> its human desk
+    # (:8767). Patch the client factory, but delegate every other client
+    # (starlette builds its TestClient transport through it) to the real class
+    # so the harness's own requests do not recurse into the mock.
+    def client_factory(**kwargs):
+        base=str(kwargs.get('base_url',''))
+        if base.startswith(('http://127.0.0.1:5000','http://127.0.0.1:8767')):
+            return original(**{**kwargs,'transport':httpx.MockTransport(transport)})
+        return original(**kwargs)
+    monkeypatch.setattr(httpx,'Client',client_factory)
     def ticket(action='enter_long'):
         if action=='exit':state['positions']=[{'trade_id':9,'pair':'BTC/USDT'}]
         preview=core.post('/api/preview',json={'action':action,'pair':'BTC/USDT',
@@ -82,7 +98,16 @@ def boundary(tmp_path,monkeypatch):
             headers={'x-core-desk-token':token if token_override is None else token_override})
     return SimpleNamespace(desk=desk,core=core,cloud=cloud,token=token,headers=headers,
         adapter=adapter,ticket=ticket,send=send,config=config,state=state,calls=calls,
-        core_available=core_available)
+        core_available=core_available,app=app)
+
+
+def test_cloud_trading_routes_refuse_anonymous_callers(boundary):
+    """The contract harness must exercise the real bearer boundary, not bypass it."""
+    anonymous=TestClient(boundary.app)
+    result=anonymous.post('/trading/trade/execute',json={'core_confirmation':{}})
+    assert result.status_code in (401,503)
+    assert 'status' not in result.json()
+    assert boundary.calls==[] and boundary.state['writes']==[]
 
 
 @pytest.mark.parametrize('payload',[{}, {'approved':True}, {'approved':'false'},

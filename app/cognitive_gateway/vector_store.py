@@ -51,6 +51,26 @@ class VectorStore:
             scored.sort(key=lambda x: x[0], reverse=True)
             return [{"score": s, "metadata": m} for s, m in scored[:top_k]]
 
+    def delete(self, *, memory_id: str) -> bool:
+        """Drop every entry carrying *memory_id*; reports whether one went.
+
+        The derivative index keeps one row per Core memory, so superseding a row
+        must remove the old one instead of leaving a stale duplicate behind.
+        An empty/absent id is a no-op rather than a sweep.
+        """
+        key = str(memory_id or "").strip()
+        if not key:
+            return False
+        with self._lock:
+            kept = [
+                (vector, metadata)
+                for vector, metadata in self._vectors
+                if str(metadata.get("memory_id") or "") != key
+            ]
+            removed = len(kept) != len(self._vectors)
+            self._vectors = kept
+        return removed
+
     def _cosine(self, a: List[float], b: List[float]) -> float:
         if not a or not b:
             return 0.0

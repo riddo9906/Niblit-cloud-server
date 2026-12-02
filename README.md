@@ -104,6 +104,27 @@ See `.env.example` for all options.
 | `NIBLIT_AA_ENABLED` | `1` | Enable attention economy |
 | `NIBLIT_TRADING_BRIDGE_ENABLED` | `1` | Enable trading bridge |
 
+### Trading API
+
+Trading endpoints (`/trading/*`) are **disabled by default** and require an
+operator bearer token. There is no default token.
+
+| Variable | Default | Description |
+|---|---|---|
+| `NIBLIT_TRADING_API_TOKEN` | unset | Bearer token (>= 32 chars) for `/trading/*`. Unset or too short -> every trading route returns 503. |
+| `NIBLIT_GGUF_VALIDATION_TIMEOUT_SECONDS` | `20` | Bounded timeout for GGUF trade validation; a timeout is a rejection. |
+
+Send `Authorization: Bearer <token>`. A missing or invalid token returns 401
+before any handler runs, so no intent, ticket or execution state is consumed.
+
+GGUF trade validation **fails closed**: an unavailable model, missing market or
+portfolio evidence, malformed or unrecognised JSON, a timeout or an inference
+error all produce `approved: false` with an explicit `status`. An approval is
+not order authorisation — Freqtrade delivery still requires an existing Core
+human ticket, remains disabled unless `FREQTRADE_ENABLED=1`, and the legacy
+`execute()` path always reports `execution_blocked`. See
+`docs/R16_PHASE1_SAFETY_GOVERNANCE.md`.
+
 ## API
 
 ### Existing endpoints (unchanged)

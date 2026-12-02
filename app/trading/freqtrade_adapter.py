@@ -45,6 +45,7 @@ class FreqtradeAdapter:
         self._max_history = 500
         self._subscribers: list[Callable[[ExecutionResult], None]] = []
         self._last_sync_ts: float = 0.0
+        self._client_factory: Callable[..., Any] | None = None
         logger.info(
             "FreqtradeAdapter initialized (url=%s, enabled=%s)",
             self._freqtrade_url, self._enabled,
@@ -53,6 +54,24 @@ class FreqtradeAdapter:
     @property
     def enabled(self) -> bool:
         return self._enabled
+
+    @property
+    def client_factory(self) -> Callable[..., Any]:
+        """HTTP client used for the Core confirmation hop.
+
+        Injectable so an integration test can supply a mock transport without
+        patching ``httpx.Client`` globally — that patch also captures the
+        ``TestClient`` making the request and recurses into the mock.
+        """
+        if self._client_factory is not None:
+            return self._client_factory
+        import httpx
+
+        return httpx.Client
+
+    @client_factory.setter
+    def client_factory(self, factory: Callable[..., Any]) -> None:
+        self._client_factory = factory
 
     def subscribe(self, callback: Callable[[ExecutionResult], None]) -> None:
         self._subscribers.append(callback)
@@ -105,7 +124,7 @@ class FreqtradeAdapter:
             port=int(os.getenv("NIBLIT_API_PORT","5000"))
             if not 1 <= port <= 65535:
                 return blocked("core_endpoint_unverifiable")
-            with httpx.Client(base_url=f"http://127.0.0.1:{port}",trust_env=False,
+            with self.client_factory(base_url=f"http://127.0.0.1:{port}",trust_env=False,
                               follow_redirects=False,timeout=httpx.Timeout(20,connect=2)) as client:
                 response=client.post("/api/trading/cloud/confirm",json=confirmation,headers={
                     "x-core-desk-token":desk_token})
@@ -128,6 +147,10 @@ class FreqtradeAdapter:
             return {"status":"unknown","core_receipt":body,
                     "execution_authorized":False,"retry_allowed":False}
         except Exception as exc:
+            # Never retried, and never reported as success: delivery may already
+            # have begun. The traceback is logged because a swallowed TypeError
+            # here once looked identical to a Core outage.
+            logger.exception("Core confirmation failed (%s)", type(exc).__name__)
             return {"status":"unknown","reason":"core_unavailable_or_delivery_uncertain",
                     "error_type":type(exc).__name__,"execution_authorized":False,"retry_allowed":False}
 

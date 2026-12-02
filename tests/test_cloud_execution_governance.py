@@ -26,6 +26,7 @@ def test_existing_core_cloud_execution_contract(tmp_path):
     assert result.returncode==0,(result.stdout+result.stderr)[-12000:]
     suites=ET.parse(tmp_path/'contract.xml').getroot().iter('testsuite')
     counts=[(int(s.get('tests','0')),int(s.get('failures','0')),int(s.get('errors','0'))) for s in suites]
-    assert sum(t for t,_,_ in counts)==34
+    # 34 execution-contract cases plus the bearer-boundary regression case.
+    assert sum(t for t,_,_ in counts)==35
     assert sum(f+e for _,f,e in counts)==0
 

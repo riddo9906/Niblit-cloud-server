@@ -266,7 +266,17 @@ class GGUFEngine:
                     schema = (response_format.get("json_schema") or {}).get("schema")
                     if not isinstance(schema, dict):
                         raise ValueError("json_schema response_format requires a JSON Schema object")
-                    from llama_cpp import LlamaGrammar
+                    try:
+                        from llama_cpp import LlamaGrammar
+                    except ImportError as exc:
+                        # Fail closed: an unavailable grammar backend must not
+                        # silently drop the caller's structured-output
+                        # constraint and return unconstrained text.
+                        raise RuntimeError(
+                            "json_schema response_format requires llama_cpp's "
+                            "LlamaGrammar, which is not available in this "
+                            "interpreter (provider is not in-process llama_cpp)"
+                        ) from exc
                     completion_kwargs["grammar"] = LlamaGrammar.from_json_schema(
                         json.dumps(schema), verbose=False,
                     )
@@ -796,19 +806,133 @@ def create_app(model_manager: Any | None = None, config: Any | None = None) -> F
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
-        info = _manager.get_default_model_info()
-        logger.info(
-            "Niblit Cognitive Cloud Runtime: models=%s default=%s",
-            list(models.keys()), info["model_id"] or "(none)",
-        )
-        if _orchestrator_mod:
-            _orchestrator_mod.get_model_orchestrator(model_ids=list(models.keys()))
-        if _identity_mod:
-            _identity_mod.get_node_identity()
-        if _federation_mod:
-            _federation_mod.get_federation_manager()
-        yield
-        logger.info("Niblit Cognitive Cloud Runtime shutdown.")
+        import asyncio
+
+        memory_runtime = None
+        tracing_started = False
+        application.state.memory_runtime = None
+        application.state.vector_store = None
+        try:
+            try:
+                from app.observability.tracing import init_tracing
+
+                init_tracing(service_name="niblit-cloud-server")
+                tracing_started = True
+            except Exception as exc:
+                logger.debug("Optional tracing init skipped: %s", exc)
+
+            info = _manager.get_default_model_info()
+            logger.info(
+                "Niblit Cognitive Cloud Runtime: models=%s default=%s",
+                list(models.keys()), info["model_id"] or "(none)",
+            )
+            if _orchestrator_mod:
+                _orchestrator_mod.get_model_orchestrator(model_ids=list(models.keys()))
+            if _identity_mod:
+                _identity_mod.get_node_identity()
+            if _federation_mod:
+                _federation_mod.get_federation_manager()
+
+            if (os.getenv("NIBLIT_EMBEDDINGS_DISABLED", "") or "").strip().lower() in {
+                "1", "true", "yes", "on"
+            }:
+                application.state.memory_runtime_status = "disabled"
+                application.state.memory_runtime_health = {
+                    "status": "disabled",
+                    "reason": "embeddings_disabled_by_configuration",
+                }
+                application.state.memory_runtime_initialized_at_utc = None
+                application.state.memory_runtime_observability = {
+                    "status": "disabled",
+                    "startup_mode": "supervised_lifespan",
+                    "initialized": False,
+                    "initialized_at_utc": None,
+                    "backend_selected": "disabled",
+                    "pgvector_configured": False,
+                    "pgvector_reachable": False,
+                    "fallback_reason": "embeddings_disabled_by_configuration",
+                }
+            else:
+                # This is the same process singleton used by derivative-memory
+                # routes. CloudRuntime's CLI boot path also obtains this owner.
+                from app.cognitive_gateway.memory_runtime import get_memory_runtime
+
+                memory_runtime = await asyncio.to_thread(get_memory_runtime, config=config)
+                health = await asyncio.to_thread(memory_runtime.initialize)
+                backend = health.get("backend", "unknown")
+                backend_health = health.get("backend_health") or {}
+                embeddings_health = health.get("embeddings") or {}
+                ready = (
+                    backend == "pgvector"
+                    and backend_health.get("status") == "healthy"
+                    and embeddings_health.get("available") is True
+                )
+                application.state.memory_runtime = memory_runtime
+                # Compatibility alias only: this is the exact store instance
+                # owned by MemoryRuntime, never a second pool or DSN path.
+                application.state.vector_store = getattr(memory_runtime, "_postgres", None)
+                application.state.memory_runtime_health = health
+                application.state.memory_runtime_status = "ready" if ready else "degraded"
+                from datetime import datetime, timezone
+
+                initialized_at = datetime.now(timezone.utc).isoformat()
+                pgvector_configured = (
+                    backend == "pgvector"
+                    or getattr(memory_runtime, "_postgres", None) is not None
+                )
+                pgvector_reachable = (
+                    backend == "pgvector"
+                    and backend_health.get("status") == "healthy"
+                )
+                application.state.memory_runtime_initialized_at_utc = initialized_at
+                application.state.memory_runtime_observability = {
+                    "status": application.state.memory_runtime_status,
+                    "startup_mode": "supervised_lifespan",
+                    "initialized": True,
+                    "initialized_at_utc": initialized_at,
+                    "backend_selected": backend,
+                    "pgvector_configured": bool(pgvector_configured),
+                    "pgvector_reachable": bool(pgvector_reachable),
+                    "fallback_reason": (
+                        None if ready else
+                        "pgvector_unavailable_or_embeddings_unavailable"
+                    ),
+                }
+                logger.info(
+                    "[MemoryRuntime] supervised startup status=%s backend=%s pgvector_configured=%s pgvector_reachable=%s",
+                    application.state.memory_runtime_status,
+                    backend,
+                    bool(pgvector_configured),
+                    bool(pgvector_reachable),
+                )
+
+            try:
+                from app.trading.session_3h_adaptive_controller import (
+                    auto_reconcile_on_boot_if_present,
+                )
+
+                application.state.trading_session_reconcile = await asyncio.to_thread(
+                    auto_reconcile_on_boot_if_present
+                )
+            except Exception as exc:
+                logger.debug("Optional trading session boot reconcile skipped: %s", exc)
+
+            yield
+        finally:
+            if tracing_started:
+                try:
+                    from app.observability.tracing import shutdown_tracing
+
+                    shutdown_tracing()
+                except Exception as exc:
+                    logger.debug("Optional tracing shutdown warning: %s", exc)
+            if memory_runtime is not None:
+                # reset_memory_runtime closes the shared pool and clears the
+                # singleton so a subsequent lifespan can initialize afresh.
+                from app.cognitive_gateway.memory_runtime import reset_memory_runtime
+
+                await asyncio.to_thread(reset_memory_runtime)
+            logger.info("Niblit Cognitive Cloud Runtime shutdown.")
 
     app = FastAPI(
         title="Niblit Cognitive Cloud Runtime",
@@ -823,6 +947,12 @@ def create_app(model_manager: Any | None = None, config: Any | None = None) -> F
         try:return await call_next(request)
         finally:delegated_token.reset(marker)
 
+    # RFC 9457 problem documents for the control-plane routers. Registered
+    # before any router mounts so every ``Problem`` raised by a dependency is
+    # answered with ``application/problem+json`` instead of a generic body.
+    from app.problem_details import register_problem_handlers
+    register_problem_handlers(app)
+
     app.state.model_manager = _manager
     app.state.cloud_config = config
     _cursor_gateway = get_cursor_gateway()
@@ -835,10 +965,17 @@ def create_app(model_manager: Any | None = None, config: Any | None = None) -> F
 
     @app.exception_handler(HTTPException)
     async def openai_http_exception_handler(request: Request, exc: HTTPException):
+        # Preserve headers the raiser set (e.g. WWW-Authenticate on 401).
         if not _cursor_gateway.enabled:
-            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            return JSONResponse(
+                status_code=exc.status_code, content={"detail": exc.detail},
+                headers=getattr(exc, "headers", None),
+            )
         if not request.url.path.startswith("/v1/"):
-            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+            return JSONResponse(
+                status_code=exc.status_code, content={"detail": exc.detail},
+                headers=getattr(exc, "headers", None),
+            )
         detail = exc.detail
         if isinstance(detail, dict) and "message" in detail:
             message = str(detail["message"])
@@ -883,15 +1020,92 @@ def create_app(model_manager: Any | None = None, config: Any | None = None) -> F
         default_info = manager.get_default_model_info()
         default_id = default_info.get("model_id") or None
         usable_ids = {str(m.get("id")) for m in models if isinstance(m, dict) and m.get("id")}
-        inference_ready = bool(models) and bool(default_id) and (
-            default_id in usable_ids or len(usable_ids) > 0
+        # Readiness means the *configured default* resolves to a registered
+        # model. Any-model fallback would report ready while every request for
+        # the default fails.
+        inference_ready = bool(models) and bool(default_id) and default_id in usable_ids
+        memory_observability = getattr(
+            app.state,
+            "memory_runtime_observability",
+            {
+                "status": "unknown",
+                "startup_mode": "unknown",
+                "initialized": False,
+                "initialized_at_utc": None,
+                "backend_selected": "unknown",
+                "pgvector_configured": False,
+                "pgvector_reachable": False,
+                "fallback_reason": "memory_runtime_health_unavailable",
+            },
         )
+        # Read health from the exact store owned by MemoryRuntime. The
+        # legacy app.state.vector_store name is only an identity alias.
+        memory_runtime = getattr(app.state, "memory_runtime", None)
+        pg_store = getattr(memory_runtime, "_postgres", None)
+        pool = getattr(pg_store, "_pool", None) if pg_store is not None else None
+        pgbouncer_pool_open = bool(pool is not None and not getattr(pool, "closed", True))
+        if memory_runtime is not None:
+            try:
+                runtime_health = memory_runtime.health()
+                runtime_backend = runtime_health.get("backend", "unknown")
+                runtime_backend_health = runtime_health.get("backend_health") or {}
+                runtime_embeddings = runtime_health.get("embeddings") or {}
+                runtime_ready = (
+                    runtime_backend == "pgvector"
+                    and runtime_backend_health.get("status") == "healthy"
+                    and runtime_embeddings.get("available") is True
+                )
+                memory_observability = dict(memory_observability)
+                memory_observability.update({
+                    "status": "ready" if runtime_ready else "degraded",
+                    "initialized": True,
+                    "backend_selected": runtime_backend,
+                    "pgvector_configured": pg_store is not None,
+                    "pgvector_reachable": (
+                        runtime_backend == "pgvector"
+                        and runtime_backend_health.get("status") == "healthy"
+                    ),
+                    "pool_open": pgbouncer_pool_open,
+                    "backend_error_code": (
+                        runtime_health.get("backend_error")
+                        or runtime_backend_health.get("reason")
+                    ),
+                    "fallback_reason": (
+                        None if runtime_ready else
+                        str(
+                            runtime_health.get("backend_error")
+                            or runtime_backend_health.get("reason")
+                            or ("embeddings_unavailable" if runtime_embeddings.get("available") is not True
+                                else "pgvector_not_ready")
+                        )[:100]
+                    ),
+                })
+            except Exception:
+                # Health must remain available even if an optional memory
+                # probe fails; never claim the pool is reachable on exception.
+                memory_observability = dict(memory_observability)
+                memory_observability.update({
+                    "status": "degraded",
+                    "pgvector_reachable": False,
+                    "pool_open": pgbouncer_pool_open,
+                    "fallback_reason": "memory_runtime_health_probe_failed",
+                })
+        else:
+            memory_observability = dict(memory_observability)
+            memory_observability["pool_open"] = False
+        cfg_obj = getattr(app.state, "cloud_config", None)
+        temporal_target = getattr(cfg_obj, "temporal_target", "127.0.0.1:7233")
+        embedding_backend = getattr(cfg_obj, "embedding_backend", "onnx")
         payload: dict[str, Any] = {
             "status": "ready" if inference_ready else "degraded",
             "api_ready": True,
             "inference_ready": inference_ready,
             "default_model": default_id,
             "models": sorted(usable_ids),
+            "pgbouncer_pool_open": pgbouncer_pool_open,
+            "temporal_target": temporal_target,
+            "embedding_backend": embedding_backend,
+            "memory_runtime": dict(memory_observability),
         }
         if not inference_ready:
             payload["reason"] = "default_model_unavailable"
@@ -2015,8 +2229,25 @@ def create_app(model_manager: Any | None = None, config: Any | None = None) -> F
         from app.trading.router import router as trading_router
         app.include_router(trading_router)
         logger.info("Trading API router registered")
-    except Exception as exc:
-        logger.warning("Trading API router not available: %s", exc)
+    except Exception:
+        # Still bootable without trading, but the failure must be diagnosable:
+        # a bare warning here once hid a whole missing API surface.
+        logger.exception("Trading API router not available")
+
+    try:
+        from app.trading.sim_api import router as simulation_router
+        app.include_router(simulation_router)
+        logger.info("Local execution simulation router registered")
+    except Exception:
+        logger.exception("Local execution simulation router not available")
+
+    # Model artifact identity, model manifests and the embeddings surface.
+    try:
+        from app.inference.router import router as inference_router
+        app.include_router(inference_router)
+        logger.info("Inference identity/embeddings router registered")
+    except Exception:
+        logger.exception("Inference identity/embeddings router not available")
 
     compat_prefixes = [
         p.strip(" /")

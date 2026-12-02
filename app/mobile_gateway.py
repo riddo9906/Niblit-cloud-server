@@ -202,7 +202,7 @@ def mobile_script(request:Request):
 # The APK contains no credentials or broker access. Serve only this fixed local
 # artifact via the existing tailnet-only TLS proxy so the owner can install it
 # before having a Client Portal session. Never accept a user-supplied file path.
-MOBILE_APK = Path(r"D:\NiblitAIOS\releases\mobile\niblit-ai-v0.2.1-debug.apk")
+MOBILE_APK = Path(r"D:\NiblitAIOS\releases\mobile\niblit-ai-v0.4.11-r16-debug.apk")
 
 
 @app.get("/mobile/apk")
@@ -213,7 +213,7 @@ def download_mobile_apk(request: Request):
     from fastapi.responses import FileResponse
     return FileResponse(
         MOBILE_APK,
-        filename="niblit-ai-v0.2.1-debug.apk",
+        filename="niblit-ai-v0.4.11-r16-debug.apk",
         media_type="application/vnd.android.package-archive",
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
     )

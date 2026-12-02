@@ -160,12 +160,26 @@ class TradeProposal:
 
 @dataclass(frozen=True)
 class GGUFValidation:
-    """Structured validation result from the local GGUF model."""
+    """Structured *advisory* verdict from the local GGUF model.
+
+    ``status`` is the machine-readable outcome. Only ``"approved"`` is a
+    positive reasoning verdict; every other status is an explicit rejection or
+    abstention. ``model_id`` and ``evidence`` record what produced the verdict
+    so a decision remains traceable to its inputs.
+
+    This is not an execution authorisation. Authorisation is derived separately
+    by :mod:`app.trading.authority` from this verdict, the deterministic risk
+    assessment and any governance stage, and is then carried on the
+    ``TradeIntent``.
+    """
     approved: bool
     confidence: float
     risk_level: str = "medium"         # low, medium, high, critical
     warnings: tuple[str, ...] = ()
     reason: str = ""
+    status: str = "unknown"
+    model_id: str = ""
+    evidence: tuple[str, ...] = ()
     timestamp: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
@@ -175,6 +189,9 @@ class GGUFValidation:
             "risk_level": self.risk_level,
             "warnings": list(self.warnings),
             "reason": self.reason,
+            "status": self.status,
+            "model_id": self.model_id,
+            "evidence": list(self.evidence),
             "timestamp": self.timestamp,
         }
 
@@ -218,6 +235,7 @@ class PortfolioState:
     max_drawdown: float = 0.0
     current_exposure: float = 0.0
     position_count: int = 0
+    open_risk_amount: float = 0.0
     timestamp: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
@@ -232,6 +250,7 @@ class PortfolioState:
             "max_drawdown": round(self.max_drawdown, 4),
             "current_exposure": round(self.current_exposure, 4),
             "position_count": self.position_count,
+            "open_risk_amount": round(self.open_risk_amount, 2),
             "timestamp": self.timestamp,
         }
 
@@ -241,7 +260,13 @@ class PortfolioState:
 
 @dataclass(frozen=True)
 class TradeIntent:
-    """The ONLY object allowed to reach execution. Immutable after creation."""
+    """The ONLY object allowed to reach execution. Immutable after creation.
+
+    ``approved`` is retained for the execution adapter and is *derived* from
+    the independent stage record: it equals ``execution_authorized``. The
+    authority fields below carry each responsibility separately so a caller
+    never has to infer them from one boolean.
+    """
     symbol: str
     side: str
     quantity: float
@@ -254,6 +279,13 @@ class TradeIntent:
     validation_id: str = ""
     risk_id: str = ""
     timestamp: float = field(default_factory=time.time)
+    execution_authorized: bool = False
+    authority_stages: tuple[tuple[str, str], ...] = ()
+    authority_reason: str = ""
+    sizing_decision_id: str = ""
+    instrument_spec_id: str = ""
+    account_evidence_id: str = ""
+    account_currency: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -265,9 +297,20 @@ class TradeIntent:
             "take_profit": self.take_profit,
             "confidence": round(self.confidence, 4),
             "approved": self.approved,
+            "execution_authorized": self.execution_authorized,
+            "authority": {
+                "reason": self.authority_reason,
+                "stages": dict(self.authority_stages),
+            },
             "proposal_id": self.proposal_id,
             "validation_id": self.validation_id,
             "risk_id": self.risk_id,
+            "sizing": {
+                "sizing_decision_id": self.sizing_decision_id,
+                "instrument_spec_id": self.instrument_spec_id,
+                "account_evidence_id": self.account_evidence_id,
+                "account_currency": self.account_currency,
+            },
             "timestamp": self.timestamp,
         }
 

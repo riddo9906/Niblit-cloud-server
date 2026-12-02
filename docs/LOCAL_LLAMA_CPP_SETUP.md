@@ -28,15 +28,15 @@ This document describes how to configure the Niblit workspace to use a local lla
 
 ```powershell
 # From Git Bash or WSL
-cd /c/Users/Riyaad/Documents/GitHub/Niblit-cloud-server/tools
+cd /d/NiblitAIOS/repositories/niblit-cloud-server/tools
 ./qwen_server.sh
 
 # Or from PowerShell (requires Git Bash)
 wsl ./qwen_server.sh
 
 # Or manually:
-C:/Users/Riyaad/llama_migration/llama.cpp/build/bin/Release/llama-server.exe `
-    -m C:/Users/Riyaad/llama_migration/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf `
+D:/NiblitAIOS/toolchains/llama.cpp/build/bin/Release/llama-server.exe `
+    -m D:/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf `
     --host 127.0.0.1 --port 8000 `
     -c 32768 -t 8 --n-gpu-layers 35 `
     --cont-batching --batch-size 128 --ubatch-size 64
@@ -66,9 +66,9 @@ source .env.local_llm.local
 |----------|-------------|---------|
 | `LOCAL_MODEL_ENABLED` | Enable local model as primary backend | `true` |
 | `LOCAL_MODEL_PROVIDER` | Provider type | `llama_cpp` |
-| `LOCAL_MODEL_PATH` | Path to GGUF model file | `C:/Users/Riyaad/llama_migration/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf` |
-| `LLAMA_CPP_ROOT` | llama.cpp installation directory | `C:/Users/Riyaad/llama_migration/llama.cpp` |
-| `LOCAL_MODEL_SERVER_SCRIPT` | Path to qwen_server.sh | `C:/Users/Riyaad/Documents/GitHub/Niblit-cloud-server/tools/qwen_server.sh` |
+| `LOCAL_MODEL_PATH` | Path to GGUF model file | `D:/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf` |
+| `LLAMA_CPP_ROOT` | llama.cpp installation directory | `D:/NiblitAIOS/toolchains/llama.cpp` |
+| `LOCAL_MODEL_SERVER_SCRIPT` | Path to qwen_server.sh | `D:/NiblitAIOS/repositories/niblit-cloud-server/tools/qwen_server.sh` |
 | `LOCAL_MODEL_ENDPOINT` | HTTP endpoint | `http://127.0.0.1:8000` |
 | `LOCAL_MODEL_CHAT_ENDPOINT` | Chat completions path | `/v1/chat/completions` |
 | `LOCAL_MODEL_COMPLETION_ENDPOINT` | Completions path | `/v1/completions` |
@@ -83,11 +83,11 @@ source .env.local_llm.local
 
 To swap the GGUF model:
 
-1. Place your new model at `C:/Users/Riyaad/llama_migration/models/<model-name>.gguf`
+1. Place your new model at `D:/models/<model-name>.gguf`
 2. Update `LOCAL_MODEL_PATH` in `.env.local_llm`
 3. Restart the server with the new model:
    ```powershell
-   NIBLIT_MODEL_PATH=C:/Users/Riyaad/llama_migration/models/<new-model>.gguf ./qwen_server.sh
+   NIBLIT_MODEL_PATH=D:/models/<new-model>.gguf ./qwen_server.sh
    ```
 4. The provider automatically detects the model from `/v1/models` - no code changes needed
 
@@ -103,7 +103,7 @@ netstat -ano | findstr :8000
 taskkill /F /IM llama-server.exe
 
 # Verify model path exists
-ls -la C:/Users/Riyaad/llama_migration/models/
+ls -la D:/models/
 ```
 
 ### VS Code Can't Connect

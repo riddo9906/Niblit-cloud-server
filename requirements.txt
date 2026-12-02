@@ -1,5 +1,27 @@
-fastapi==0.116.1
+# Runtime dependencies (declared from direct imports in app/).
+fastapi==0.165.0
 uvicorn==0.35.0
 llama-cpp-python==0.3.16
-pytest==8.4.1
 httpx==0.28.1
+
+# Imported at import time by app/main.py and app/cursor_gateway.py; previously only
+# present transitively through FastAPI.
+pydantic>=2.0.0
+# Starlette is intentionally not pinned here: FastAPI owns its compatible range.
+# Security floor is starlette>=1.1.0 (CVE-2026-48818); the resolved version is
+# locked in requirements.native-windows.lock.txt.
+# Lazily imported inside app/trading/freqtrade_adapter.py, used when that adapter runs.
+requests>=2.28
+
+# Optional: semantic embeddings for app/cognitive_gateway/embeddings.py.
+# Install only where embedding retrieval is used; it pulls Torch.
+# sentence-transformers>=3.0
+
+# Optional: persistent pgvector retrieval (app/cognitive_gateway/pgvector_store.py).
+# Installed only where PostgreSQL vector memory is enabled; the runtime falls
+# back to the in-memory store when these are absent or PostgreSQL is down.
+# psycopg[binary]>=3.2
+# psycopg_pool>=3.2
+
+# Development only. Not required to run the Cloud runtime.
+pytest>=9.0.3

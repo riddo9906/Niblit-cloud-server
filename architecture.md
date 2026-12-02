@@ -178,6 +178,29 @@ Response
 - `inference_scale` property: scales down inference capacity under volatile/survival conditions
 - Emits `EVENT_TRADE_REFLECTION_INGESTED`, `EVENT_MARKET_EPISODE_INGESTED`
 
+### `app/trading/*` — Trading Cognition Backend (actual state)
+
+All stages exist and are unit-tested, but the AI stage is advisory, not an
+authority. Read this before treating any part of it as a live decision path.
+
+- `pipeline.py` chains market data → intelligence → Lean proposals → GGUF
+  validation → deterministic risk → intent. If validation or risk produces no
+  result, the cycle is **blocked**; no synthetic approval is substituted.
+- `gguf_validator.py` fails closed. Missing model, missing evidence, malformed
+  or unrecognised JSON, timeout or inference error all return
+  `approved=False` with a `status`, `model_id` and the evidence used. Only a
+  valid positive verdict at >= 0.60 confidence and non-critical risk approves.
+- `risk_engine.py` is deterministic and independent of the model. Both gates
+  must approve before `TradeIntent.approved` is true; there is no override.
+- `freqtrade_adapter.py` never submits from an intent: `execute()` returns
+  `execution_blocked`. Delivery requires an existing Core human ticket, a
+  dry-run mode assertion, an acknowledgement and `FREQTRADE_ENABLED=1`.
+- `router.py` mounts `/trading/*` behind `auth.require_trading_auth`. With
+  `NIBLIT_TRADING_API_TOKEN` unset (or < 32 chars) every route returns 503;
+  invalid credentials return 401 before the handler runs.
+- No liquidity/correlation analysis exists yet, and GGUF output is not consumed
+  by any strategy. See `docs/R16_PHASE1_SAFETY_GOVERNANCE.md`.
+
 ### `app/node_identity.py` — Cluster Readiness
 - Stable `node_id` from hostname + pid hash (overridable via `NIBLIT_NODE_ID`)
 - `NodeCapabilities` advertisement for future federation

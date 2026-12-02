@@ -1,0 +1,56 @@
+{
+    "schema":  "niblit.llama-runtime-build/1",
+    "runtime":  "llama.cpp/llama-server",
+    "runtime_version":  "9205 (dd7cad719)",
+    "source_root":  "D:\\NiblitAIOS\\toolchains\\llama.cpp",
+    "source_revision":  "dd7cad7197f991b18ded6aca46ff095972b95318",
+    "source_dirty":  true,
+    "build_directory":  "D:\\NiblitAIOS\\toolchains\\llama.cpp\\build",
+    "build_configuration":  "Release",
+    "build_generator":  "Visual Studio 17 2022",
+    "compiler":  "MSVC 19.44.35228.0",
+    "platform":  "windows-x64",
+    "build_backend":  "vulkan",
+    "compiled_backends":  [
+                              "cpu",
+                              "vulkan"
+                          ],
+    "binary_path":  "D:\\NiblitAIOS\\toolchains\\llama.cpp\\build\\bin\\Release\\llama-server.exe",
+    "binary_sha256":  "fc0e4cb4001690b2dd5be28df85c3fd02b7d4e1d2ea8bd62521d0d562f8172f3",
+    "binary_size_bytes":  1717760,
+    "device_probe":  "Available devices:\n  Vulkan0: Radeon RX 580 Series (8192 MiB, 7367 MiB free)",
+    "device_probe_status":  "observed",
+    "vulkan_sdk":  "1.4.350.0",
+    "runtime_dependencies":  [
+                                 {
+                                     "file":  "ggml.dll",
+                                     "sha256":  "f97b13ecb89958a5a517a9f0f575dde4403665304a744dde95b74b2ce129b213"
+                                 },
+                                 {
+                                     "file":  "ggml-base.dll",
+                                     "sha256":  "43ee82c47a2637ee6df404f2ebcdc53629ebb82b38b2a65d55cd25e5fd01efcb"
+                                 },
+                                 {
+                                     "file":  "ggml-cpu.dll",
+                                     "sha256":  "8b3be3da44144204b5e5bab86e604372f45e40276e0f8ced272477df0d1feda3"
+                                 },
+                                 {
+                                     "file":  "ggml-vulkan.dll",
+                                     "sha256":  "534497816e85d68e61820253d421d7e899530ff45478af75485fe43bbc0a0628"
+                                 },
+                                 {
+                                     "file":  "llama.dll",
+                                     "sha256":  "631bbb5949c7ad0e09b0aadc84d288d121112d24e5630f545e95dab32bc8c1b2"
+                                 },
+                                 {
+                                     "file":  "llama-common.dll",
+                                     "sha256":  "bfa7430e1a49e05cba781295d9217ccb378d11fd7420496e83068d58d922e39f"
+                                 },
+                                 {
+                                     "file":  "mtmd.dll",
+                                     "sha256":  "a124413cff65b117f1087fbe992bc19368193a39bb32149ec2267170ab2df919"
+                                 }
+                             ],
+    "trust_status":  "unsigned",
+    "reproducibility_status":  "source_tree_dirty_at_inspection"
+}

@@ -5,18 +5,28 @@ directory (NIBLIT_GGUF_MODEL_DIR). No filesystem scanning beyond that
 directory; no downloads; no Ollama substitution.
 
 Canonical IDs:
+    qwen2.5-coder-14b  large coding assistant (separate sidecar)
     qwen2.5-coder-3b   primary reasoning/coding model
+    qwen2.5-7b         mid-size general/coding model
+    qwen3-4b           general reasoning model
+    qwen3-1.7b         light reasoning model
+    gemma3-4b-it       instruction-tuned multilingual model
     llama3.2-1b        lightweight summarization agent
     qwen2.5-0.5b       lightweight classification/context agent
 
 Aliases are TRUTHFUL:
     llama3 -> llama3.2-1b   (an actual Llama family model — never Qwen)
+    qwen3  -> qwen3-4b      (an actual Qwen3 model — never Qwen2.5)
+
+Companion artifacts such as multimodal projectors (``mmproj``) are NOT text
+models: they are skipped explicitly instead of being guessed into a canonical ID.
 """
 
 from __future__ import annotations
 
 import logging
 import os
+import re
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Any
@@ -25,12 +35,18 @@ logger = logging.getLogger(__name__)
 
 # Keep the development default relative to the current user profile while
 # allowing packaged deployments to set NIBLIT_GGUF_MODEL_DIR explicitly.
-DEFAULT_GGUF_DIR = str(Path.home() / "llama_migration" / "models")
+# The weights are stored on D:. Set NIBLIT_GGUF_MODEL_DIR to override; discovery
+# never scans beyond this directory and never guesses an unmatched file.
+DEFAULT_GGUF_DIR = os.getenv("DEFAULT_GGUF_DIR", "D:/models")
 
 PRIMARY_MODEL_ID = "qwen2.5-coder-3b"
 LARGE_CODER_MODEL_ID = "qwen2.5-coder-14b"
 SUMMARIZER_MODEL_ID = "llama3.2-1b"
 CONTEXT_MODEL_ID = "qwen2.5-0.5b"
+QWEN25_7B_MODEL_ID = "qwen2.5-7b"
+QWEN3_4B_MODEL_ID = "qwen3-4b"
+QWEN3_1_7B_MODEL_ID = "qwen3-1.7b"
+GEMMA3_4B_MODEL_ID = "gemma3-4b-it"
 
 # Configured RUNTIME context limits per model (tokens). These cap what the
 # runtime will allocate regardless of training-context capability; they are a
@@ -40,6 +56,10 @@ DEFAULT_RUNTIME_CONTEXT = {
     LARGE_CODER_MODEL_ID: 2048,  # Separate 14B sidecar starts at a measured 2K context.
     SUMMARIZER_MODEL_ID: 8192,
     CONTEXT_MODEL_ID: 4096,
+    QWEN25_7B_MODEL_ID: 8192,
+    QWEN3_4B_MODEL_ID: 8192,
+    QWEN3_1_7B_MODEL_ID: 8192,
+    GEMMA3_4B_MODEL_ID: 8192,
 }
 
 # Measured local RX 580 Vulkan profiles. These are explicit per-model runtime
@@ -70,16 +90,80 @@ DEFAULT_RUNTIME_OPTIONS: dict[str, dict[str, Any]] = {
         "n_ubatch": 128,
         "use_mmap": True,
     },
+    QWEN25_7B_MODEL_ID: {
+        "gpu_backend": "vulkan",
+        "n_gpu_layers": -1,
+        "n_threads": 6,
+        "n_batch": 128,
+        "n_ubatch": 128,
+        "use_mmap": True,
+    },
+    QWEN3_4B_MODEL_ID: {
+        "gpu_backend": "vulkan",
+        "n_gpu_layers": -1,
+        "n_threads": 6,
+        "n_batch": 128,
+        "n_ubatch": 128,
+        "use_mmap": True,
+    },
+    QWEN3_1_7B_MODEL_ID: {
+        "gpu_backend": "vulkan",
+        "n_gpu_layers": -1,
+        "n_threads": 4,
+        "n_batch": 128,
+        "n_ubatch": 128,
+        "use_mmap": True,
+    },
+    GEMMA3_4B_MODEL_ID: {
+        "gpu_backend": "vulkan",
+        "n_gpu_layers": -1,
+        "n_threads": 6,
+        "n_batch": 128,
+        "n_ubatch": 128,
+        "use_mmap": True,
+    },
 }
 
 # Filename matchers, checked case-insensitively against *.gguf names.
+# Order matters: the first canonical ID whose needles ALL appear wins, so the
+# more specific coder/size matchers precede the generic family ones.
 _MATCHERS: list[tuple[str, tuple[str, ...]]] = [
     (LARGE_CODER_MODEL_ID, ("qwen2.5-coder", "14b")),
     (PRIMARY_MODEL_ID, ("qwen2.5-coder", "3b")),
+    (QWEN25_7B_MODEL_ID, ("qwen2.5-7b",)),
+    (QWEN3_1_7B_MODEL_ID, ("qwen3-1.7b",)),
+    (QWEN3_4B_MODEL_ID, ("qwen3-4b",)),
+    (GEMMA3_4B_MODEL_ID, ("gemma-3-4b",)),
     (SUMMARIZER_MODEL_ID, ("llama-3.2", "1b")),
     (SUMMARIZER_MODEL_ID, ("llama3.2", "1b")),
     (CONTEXT_MODEL_ID, ("qwen2.5-0.5b",)),
 ]
+
+# Non-chat artifacts that share the model directory. A multimodal projector is a
+# vision companion, not a routable text model, so it is filtered before matcher
+# evaluation rather than being guessed into a canonical ID.
+_EXCLUDED_NAME_MARKERS: tuple[str, ...] = ("mmproj", "-lora", ".lora.")
+
+# Longest/most specific first so ``q4_k_m`` is not reported as ``q4_k``.
+_QUANT_PRIORITY: tuple[str, ...] = (
+    "q4_k_m", "q4_k_s", "q5_k_m", "q5_k_s", "q6_k", "q8_0",
+    "q3_k_m", "q2_k", "iq4_xs", "f16", "bf16", "f32",
+)
+
+_FAMILY_RULES: tuple[tuple[str, str], ...] = (
+    ("qwen2.5-coder", "qwen2.5-coder"),
+    ("qwen3", "qwen3"),
+    ("qwen2.5", "qwen2.5"),
+    ("gemma-3", "gemma3"),
+    ("gemma3", "gemma3"),
+    ("llama-3.2", "llama3.2"),
+    ("llama3.2", "llama3.2"),
+    ("llama", "llama"),
+)
+
+# A number directly followed by "b" as its own token, so "qwen2.5", "q4_k_m"
+# and "f16" never contribute a parameter size.
+_PARAMETER_SIZE_RE = re.compile(r"(?<![0-9a-zA-Z.])(\d+(?:\.\d+)?)b(?![0-9a-zA-Z])")
 
 ROLE_ALIASES: dict[str, str] = {
     "default": PRIMARY_MODEL_ID,
@@ -96,11 +180,26 @@ ROLE_ALIASES: dict[str, str] = {
     # local Llama model — never to a Qwen model.
     "llama": SUMMARIZER_MODEL_ID,
     "llama3": SUMMARIZER_MODEL_ID,
+    # Qwen3 is a distinct family from Qwen2.5; the alias must stay truthful.
+    "qwen3": QWEN3_4B_MODEL_ID,
+    "general": QWEN3_4B_MODEL_ID,
+    "reasoning": QWEN3_4B_MODEL_ID,
+    "qwen3-small": QWEN3_1_7B_MODEL_ID,
+    "light": QWEN3_1_7B_MODEL_ID,
+    "gemma": GEMMA3_4B_MODEL_ID,
+    "gemma3": GEMMA3_4B_MODEL_ID,
+    "mid": QWEN25_7B_MODEL_ID,
+    "coder-7b": QWEN25_7B_MODEL_ID,
+    "qwen2.5-7b": QWEN25_7B_MODEL_ID,
 }
 
 RECOMMENDED_ROLE = {
     PRIMARY_MODEL_ID: "primary",
     LARGE_CODER_MODEL_ID: "large-coding-assistant",
+    QWEN25_7B_MODEL_ID: "mid-coding-assistant",
+    QWEN3_4B_MODEL_ID: "general-reasoning",
+    QWEN3_1_7B_MODEL_ID: "light-reasoning",
+    GEMMA3_4B_MODEL_ID: "instruction-multilingual",
     SUMMARIZER_MODEL_ID: "summarization-agent",
     CONTEXT_MODEL_ID: "context-agent",
 }
@@ -153,18 +252,23 @@ def _match_canonical_id(filename: str) -> str | None:
     return None
 
 
-def _derive_metadata(filename: str) -> dict[str, str]:
+def _is_excluded_artifact(filename: str) -> bool:
     lowered = filename.lower()
-    family = (
-        "qwen2.5-coder" if "qwen2.5-coder" in lowered
-        else "llama3.2" if "llama" in lowered
-        else "qwen2.5"
-    )
-    parameter_size = (
-        "14B" if "14b" in lowered else "3B" if "3b" in lowered else "1B" if "1b" in lowered else "0.5B" if "0.5b" in lowered else "unknown"
-    )
-    quant = "Q4_K_M" if "q4_k_m" in lowered else "unknown"
-    return {"family": family, "parameter_size": parameter_size, "quantization": quant}
+    return any(marker in lowered for marker in _EXCLUDED_NAME_MARKERS)
+
+
+def _derive_metadata(filename: str) -> dict[str, str]:
+    """Derive truthful identity metadata from the filename alone.
+
+    Filename parsing is the only allowed source: the GGUF header is never read
+    during discovery, so a malformed or hostile file cannot influence routing.
+    """
+    lowered = filename.lower()
+    family = next((tag for rule, tag in _FAMILY_RULES if rule in lowered), "unknown")
+    size_match = _PARAMETER_SIZE_RE.search(lowered)
+    parameter_size = f"{size_match.group(1)}B" if size_match else "unknown"
+    quantization = next((q.upper() for q in _QUANT_PRIORITY if q in lowered), "unknown")
+    return {"family": family, "parameter_size": parameter_size, "quantization": quantization}
 
 
 def discover_local_models(directory: str | None = None) -> dict[str, LocalModelSpec]:
@@ -182,6 +286,9 @@ def discover_local_models(directory: str | None = None) -> dict[str, LocalModelS
     required_ids = {cid for cid, _ in _MATCHERS}
     for filename in sorted(os.listdir(directory)):
         if not filename.lower().endswith(".gguf"):
+            continue
+        if _is_excluded_artifact(filename):
+            logger.info("Skipping non-chat GGUF artifact (not a text model): %s", filename)
             continue
         full_path = os.path.join(directory, filename)
         canonical_id = _match_canonical_id(filename)

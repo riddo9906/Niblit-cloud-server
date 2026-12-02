@@ -231,27 +231,75 @@ class CloudRuntime:
         return f"n_ctx={cfg.n_ctx} n_threads={cfg.n_threads} n_batch={cfg.n_batch} n_ubatch={cfg.n_ubatch}"
 
     def _boot_embeddings(self) -> str:
-        """Layer 4b: Embedding service (best-effort)."""
+        """Layer 4b: Embedding service — intfloat/multilingual-e5-small (384-d)."""
+        if (os.getenv("NIBLIT_EMBEDDINGS_DISABLED", "") or "").strip().lower() \
+                in {"1", "true", "yes", "on"}:
+            # Explicit opt-out for hosts that do not ship the transformer or
+            # must keep boot time minimal; retrieval then reports unavailable.
+            return "embedding_service_disabled_by_configuration"
         try:
             from app.cognitive_gateway.embeddings import EmbeddingService
-            embedding_service = EmbeddingService()
+
+            allow_fallback = (os.getenv("NIBLIT_EMBEDDING_FALLBACK", "") or "").strip().lower() \
+                in {"1", "true", "yes", "on"}
+            dimension = int(os.getenv("NIBLIT_EMBEDDING_DIM", "384") or 384)
+            embedding_service = EmbeddingService(dimension=dimension,
+                                                 allow_fallback=allow_fallback)
+            available = embedding_service.initialize()
             self.register("embedding_service", embedding_service)
-            return "embedding_service_initialized"
+            health = embedding_service.get_health()
+            state = "available" if available else (
+                "fallback" if allow_fallback else "unavailable")
+            return (f"embedding_service_{state} model={health.get('model_id')} "
+                    f"dim={dimension} error={health.get('error') or 'none'}")
         except Exception as exc:  # noqa: BLE001
             logger.warning("Embedding service init skipped: %s", exc)
             return f"embedding_service_skipped: {exc}"
 
     def _boot_vector_database(self) -> str:
-        """Layer 5: Vector database (best-effort)."""
-        try:
+        """Layer 5: Unified memory/vector runtime (pgvector, else in-memory).
+
+        A missing PostgreSQL or embedder degrades retrieval explicitly; it never
+        blocks the rest of the boot sequence and never writes zero vectors.
+        """
+        if (os.getenv("NIBLIT_EMBEDDINGS_DISABLED", "") or "").strip().lower() \
+                in {"1", "true", "yes", "on"}:
             from app.cognitive_gateway.vector_store import VectorStore
-            vs = VectorStore()
-            self.register("vector_db", vs)
-            self.register("vector_store", vs)
-            return "vector_db_initialized"
+
+            store = VectorStore()
+            self.register("vector_db", store)
+            self.register("vector_store", store)
+            return "vector_db_in_memory_embeddings_disabled"
+        try:
+            from app.cognitive_gateway.memory_runtime import (
+                get_memory_runtime,
+                reset_memory_runtime,
+            )
+
+            embeddings = self.get_service("embedding_service")
+            runtime = get_memory_runtime(embeddings, config=self._config)
+            self.register("memory_runtime", runtime)
+            self.register("vector_db", runtime)
+            self.register("vector_store", runtime)
+            self.register_shutdown(reset_memory_runtime)
+            health = runtime.initialize()
+            backend = health.get("backend")
+            state = health.get("status")
+            detail = health.get("backend_error")
+            return (f"memory_runtime_{state} backend={backend}"
+                    + (f" detail={detail}" if detail else ""))
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Vector database init skipped: %s", exc)
-            return f"vector_db_skipped: {exc}"
+            # Keep the legacy in-memory store available even if the unified
+            # runtime itself cannot be constructed.
+            try:
+                from app.cognitive_gateway.vector_store import VectorStore
+                vs = VectorStore()
+                self.register("vector_db", vs)
+                self.register("vector_store", vs)
+            except Exception:
+                pass
+            logger.warning("Memory runtime init skipped: %s", exc)
+            return f"memory_runtime_skipped: {exc}"
 
     def _boot_api_services(self) -> str:
         """Layer 6: API services and cognitive subsystems."""
@@ -420,8 +468,12 @@ class CloudRuntime:
         try:
             from app.trading.market_intelligence import get_market_intelligence
             engine = get_market_intelligence()
+            memory = self.get_service("memory_runtime")
+            if memory is not None and hasattr(engine, "attach_memory"):
+                engine.attach_memory(memory)
             self.register("market_intelligence", engine)
-            return "market_intelligence_initialized"
+            return ("market_intelligence_initialized"
+                    f" memory={'attached' if memory is not None else 'absent'}")
         except Exception as exc:
             logger.warning("Market intelligence init failed: %s", exc)
             return f"market_intelligence_skipped: {exc}"
@@ -576,9 +628,27 @@ class CloudRuntime:
         status["api"] = {"status": "ok", "endpoint": f"{self._state.get('api_host')}:{self._state.get('api_port')}"}
         status["websocket"] = {"status": "deferred"}
         if self.get_service("vector_db"):
-            status["vector_db"] = {"status": "ok"}
+            vector_db = self.get_service("vector_db")
+            health_fn = getattr(vector_db, "health", None) or getattr(vector_db, "get_health", None)
+            try:
+                detail = health_fn() if callable(health_fn) else {}
+            except Exception as exc:  # noqa: BLE001
+                detail = {"status": "error", "detail": str(exc)}
+            backend = detail.get("backend") or detail.get("storage") or "memory"
+            status["vector_db"] = {
+                "status": "ok" if detail.get("status") in {"ok", "healthy"} else "degraded",
+                "backend": backend,
+                "detail": detail,
+            }
         else:
             status["vector_db"] = {"status": "skipped"}
+        embeddings = self.get_service("embedding_service")
+        if embeddings is not None:
+            try:
+                status["embeddings"] = {"status": "ok" if embeddings.is_available() else "degraded",
+                                        **embeddings.get_health()}
+            except Exception as exc:  # noqa: BLE001
+                status["embeddings"] = {"status": "error", "detail": str(exc)}
         status["storage"] = {"status": "ok", "root": self._state.get("storage_root")}
         scheduler = self.get_service("scheduler")
         status["scheduler"] = {"status": "ok" if scheduler else "deferred"}

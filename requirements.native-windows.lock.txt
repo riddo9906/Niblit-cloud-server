@@ -1,0 +1,50 @@
+# Niblit Cloud native Windows dependency lock.
+# Generated from the isolated D: runtime venv; do not edit by hand.
+#   venv:   D:/NiblitAIOS/runtime/cloud/venv
+#   source: requirements.native-windows.txt
+# Python 3.14.6 | Windows x64
+#
+# Remediated 2026-11-30: starlette 0.47.3 -> 1.10.0 and fastapi 0.116.1 ->
+# 0.165.0 (CVE-2026-48818 UNC/SMB SSRF + NTLM theft, fixed in starlette
+# 1.1.0); pip 26.1.2 -> 26.3. Regenerate with:
+#   venv/Scripts/python.exe -m pip freeze | sort
+PyYAML==6.0.4
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+attrs==26.1.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.5.1
+colorama==0.4.6
+fastapi==0.165.0
+gguf==0.19.0
+googleapis-common-protos==1.76.0
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.28.1
+idna==3.20
+jsonschema-specifications==2025.9.1
+jsonschema==4.26.0
+numpy==2.5.5
+opentelemetry-api==1.45.2
+opentelemetry-exporter-http-transport==0.66b2
+opentelemetry-exporter-otlp-common==0.66b2
+opentelemetry-exporter-otlp-proto-common==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2
+opentelemetry-proto==1.45.2
+opentelemetry-sdk==1.45.2
+opentelemetry-semantic-conventions==0.66b2
+protobuf==7.36.2
+pydantic==2.14.4
+pydantic_core==2.50.5
+referencing==0.37.0
+requests==2.34.2
+rpds-py==2026.9.1
+starlette==1.10.0
+tqdm==4.70.1
+typing-inspection==0.4.5
+typing_extensions==4.16.0
+urllib3==2.8.0
+uvicorn==0.35.0
+pip==26.3

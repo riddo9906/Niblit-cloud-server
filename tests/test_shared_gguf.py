@@ -128,6 +128,10 @@ def test_embedded_engine_preserves_tool_exchange_and_never_promotes_text_json():
 
 
 def test_embedded_engine_compiles_json_schema_to_native_grammar():
+    # The native Windows profile intentionally omits llama-cpp-python and
+    # delegates inference to the supervised llama.cpp server, which compiles the
+    # grammar itself. Only an in-process engine can be checked here.
+    pytest.importorskip("llama_cpp", reason="embedded grammar requires in-process llama_cpp")
     from app.main import GGUFEngine
     schema = {
         "type": "object",

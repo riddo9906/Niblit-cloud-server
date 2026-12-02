@@ -88,9 +88,21 @@ class CloudConfig:
 
     # ── Runtime ──────────────────────────────────────────────────────────────
     runtime_mode: str = "normal"
+    pg_dsn: str = ""
+    temporal_target: str = "127.0.0.1:7233"
+    onnx_model_dir: str = r"D:\models\onnx\e5-small"
+    embedding_backend: str = "onnx"
+    trading_backend: str = "paper"
 
     # ── Plugins ──────────────────────────────────────────────────────────────
     plugins_dir: str = ""
+
+    # ── Service authentication ───────────────────────────────────────────────
+    # Cloud's control-plane secrets. Empty means "not configured": the guarded
+    # routers fail closed instead of treating an unset secret as anonymous
+    # access. Values are never echoed by ``summary()``.
+    trading_service_token: str = ""
+    core_service_token: str = ""
 
     @classmethod
     def load(cls) -> CloudConfig:
@@ -195,7 +207,10 @@ class CloudConfig:
             qwen_n_threads=_get_int("NIBLIT_N_THREADS", "", 8),
             qwen_n_gpu_layers=_get_int("NIBLIT_N_GPU_LAYERS", "", 35),
             runtime_mode=_get_str("NIBLIT_RUNTIME_MODE", "normal"),
+            pg_dsn=_get_str("NIBLIT_PGVECTOR_DSN", "") or _get_str("DATABASE_URL", ""),
             plugins_dir=_get_str("NIBLIT_PLUGINS_DIR", ""),
+            trading_service_token=_get_str("NIBLIT_TRADING_SERVICE_TOKEN", ""),
+            core_service_token=_get_str("NIBLIT_CORE_SERVICE_TOKEN", ""),
         )
         return config
 
@@ -253,6 +268,10 @@ class CloudConfig:
             "host": self.host,
             "port": self.port,
             "runtime_mode": self.runtime_mode,
+            "temporal_target": self.temporal_target,
+            "onnx_model_dir": self.onnx_model_dir,
+            "embedding_backend": self.embedding_backend,
+            "trading_backend": self.trading_backend,
             "providers": {
                 "qwen_server": bool(self.qwen_model_path and self.qwen_backend_bin),
                 "ollama": bool(self.ollama_base_url),

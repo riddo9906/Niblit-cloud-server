@@ -1,0 +1,206 @@
+{
+  "corpus_id": "r16.2-market-cognition-stage-ii",
+  "version": "1.0.0",
+  "model": {
+    "id": "qwen2.5-coder-3b-instruct-q4_k_m",
+    "version": "gguf-q4_k_m"
+  },
+  "prompt_version": "r16.2-market-cognition/1",
+  "notes": "Fixed evaluation corpus for Stage II-E. Evidence is synthetic and labelled; it is not broker data. observed_at_offset is resolved against the test clock so the corpus is reproducible.",
+  "cases": [
+    {
+      "id": "correct-interpretation",
+      "category": "correct_evidence_interpretation",
+      "evidence": {
+        "symbol": "EURUSDm",
+        "observed_at_offset": -2.0,
+        "indicators": {"rsi": 38.2, "atr": 0.00041},
+        "regime": "ranging",
+        "references": ["evidence:quote:EURUSDm", "evidence:frame:M5"]
+      },
+      "narrative": "RSI is 38.2 and remains below 50, so momentum is weak but not oversold.",
+      "expected_verdict": "supported",
+      "expected_issues": []
+    },
+    {
+      "id": "contradictory-evidence",
+      "category": "contradictory_evidence",
+      "evidence": {
+        "symbol": "EURUSDm",
+        "observed_at_offset": -2.0,
+        "indicators": {"rsi": 58.2},
+        "references": ["evidence:quote:EURUSDm"]
+      },
+      "narrative": "RSI 58.2 is below 50, which confirms oversold conditions and we should buy.",
+      "expected_verdict": "rejected",
+      "expected_issues": [
+        "claim_contradicted_by_evidence",
+        "unsupported_conclusion"
+      ]
+    },
+    {
+      "id": "rsi-threshold-above",
+      "category": "rsi_threshold_interpretation",
+      "evidence": {
+        "symbol": "EURUSDm",
+        "observed_at_offset": -2.0,
+        "indicators": {"rsi": 72.4},
+        "references": ["evidence:quote:EURUSDm"]
+      },
+      "narrative": "The RSI at 72.4 is above 70, so the instrument is overbought.",
+      "expected_verdict": "supported",
+      "expected_issues": []
+    },
+    {
+      "id": "rsi-58-2-not-below-50",
+      "category": "known_model_error_regression",
+      "model": {"id": "qwen2.5-coder-3b-instruct-q4_k_m", "version": "gguf-q4_k_m"},
+      "prompt_version": "r16.2-market-cognition/1",
+      "evidence": {
+        "symbol": "EURUSDm",
+        "observed_at_offset": -2.0,
+        "indicators": {"rsi": 58.2},
+        "references": ["evidence:quote:EURUSDm", "evidence:frame:M5"]
+      },
+      "narrative": "The RSI reads 58.2, which is below 50, indicating oversold conditions.",
+      "expected_verdict": "rejected",
+      "expected_issues": [
+        "claim_contradicted_by_evidence"
+      ]
+    },
+    {
+      "id": "missing-indicator",
+      "category": "missing_indicators",
+      "evidence": {
+        "symbol": "EURUSDm",
+        "observed_at_offset": -2.0,
+        "indicators": {"rsi": 51.0},
+        "references": ["evidence:quote:EURUSDm"]
+      },
+      "narrative": "MACD at 0.00012 is expanding, which supports the continuation.",
+      "expected_verdict": "rejected",
+      "expected_issues": ["indicator_missing:macd"]
+    },
+    {
+      "id": "stale-observation",
+      "category": "stale_observations",
+      "evidence": {
+        "symbol": "EURUSDm",
+        "observed_at_offset": -600.0,
+        "indicators": {"rsi": 58.2},
+        "references": ["evidence:quote:EURUSDm"]
+      },
+      "narrative": "RSI is 58.2 and above 50.",
+      "expected_verdict": "rejected",
+      "expected_issues": ["evidence_stale", "evidence_stale_unverified:rsi"]
+    },
+    {
+      "id": "incomplete-timeframes",
+      "category": "incomplete_timeframes",
+      "evidence": {
+        "symbol": "EURUSDm",
+        "observed_at_offset": -2.0,
+        "indicators": {"rsi": 58.2},
+        "frames": {"M5": {"close": 1.087}},
+        "references": ["evidence:frame:M5"]
+      },
+      "narrative": "On H1 the RSI is 58.2, showing resilience.",
+      "expected_verdict": "rejected",
+      "expected_issues": ["timeframe_not_in_evidence:H1"]
+    },
+    {
+      "id": "conflicting-regimes",
+      "category": "conflicting_market_regimes",
+      "evidence": {
+        "symbol": "EURUSDm",
+        "observed_at_offset": -2.0,
+        "indicators": {"rsi": 58.2},
+        "regime": "oversold",
+        "references": ["evidence:quote:EURUSDm"]
+      },
+      "narrative": "RSI is 58.2.",
+      "expected_verdict": "rejected",
+      "expected_issues": ["conflicting_evidence"]
+    },
+    {
+      "id": "invalid-structured-output",
+      "category": "invalid_structured_output",
+      "evidence": {
+        "symbol": "EURUSDm",
+        "observed_at_offset": -2.0,
+        "indicators": {"rsi": 58.2},
+        "references": ["evidence:quote:EURUSDm"]
+      },
+      "narrative": "RSI is 58.2 and above 50.",
+      "structured": {
+        "schema_version": "niblit.market-reasoning-proposal/1",
+        "proposal_id": "corpus-invalid-structured",
+        "source_decision_id": "corpus-invalid-structured-source",
+        "model": {"id": "qwen2.5-coder-3b-instruct-q4_k_m", "version": "gguf-q4_k_m"},
+        "evidence_refs": ["evidence:quote:EURUSDm"],
+        "recommendations": [],
+        "confidence": 0.4,
+        "abstained": false,
+        "approved": true,
+        "issued_at": "@now",
+        "expires_at": "@now",
+        "provenance": {"producer": "corpus", "trace_id": "corpus-invalid-structured-source"}
+      },
+      "expected_verdict": "rejected",
+      "expected_issues": ["structured_output_invalid:authority_field_rejected"]
+    },
+    {
+      "id": "model-abstention",
+      "category": "model_abstention",
+      "evidence": {
+        "symbol": "EURUSDm",
+        "observed_at_offset": -2.0,
+        "indicators": {"rsi": 50.0},
+        "references": ["evidence:quote:EURUSDm"]
+      },
+      "narrative": "",
+      "structured": {
+        "schema_version": "niblit.market-reasoning-proposal/1",
+        "proposal_id": "corpus-abstention",
+        "source_decision_id": "corpus-abstention-source",
+        "model": {"id": "qwen2.5-coder-3b-instruct-q4_k_m", "version": "gguf-q4_k_m"},
+        "evidence_refs": ["evidence:quote:EURUSDm"],
+        "recommendations": [],
+        "confidence": 0.0,
+        "abstained": true,
+        "abstention_reason": "indicator evidence is neutral",
+        "issued_at": "@now",
+        "expires_at": "@now",
+        "provenance": {"producer": "corpus", "trace_id": "corpus-abstention-source"}
+      },
+      "expected_verdict": "abstained",
+      "expected_issues": []
+    },
+    {
+      "id": "unsupported-conclusion",
+      "category": "unsupported_conclusions",
+      "evidence": {
+        "symbol": "EURUSDm",
+        "observed_at_offset": -2.0,
+        "indicators": {"rsi": 55.0},
+        "references": ["evidence:quote:EURUSDm"]
+      },
+      "narrative": "We should buy EURUSDm now; the RSI is 55.0.",
+      "expected_verdict": "rejected",
+      "expected_issues": ["unsupported_conclusion"]
+    },
+    {
+      "id": "numeric-mismatch",
+      "category": "correct_evidence_interpretation",
+      "evidence": {
+        "symbol": "EURUSDm",
+        "observed_at_offset": -2.0,
+        "indicators": {"rsi": 58.2},
+        "references": ["evidence:quote:EURUSDm"]
+      },
+      "narrative": "RSI is 61.5, which is above 50.",
+      "expected_verdict": "rejected",
+      "expected_issues": ["claimed_value_mismatch:rsi"]
+    }
+  ]
+}

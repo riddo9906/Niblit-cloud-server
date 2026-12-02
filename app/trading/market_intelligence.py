@@ -92,7 +92,35 @@ class MarketIntelligenceEngine:
         self._lock = threading.Lock()
         self._latest_states: dict[str, MarketState] = {}
         self._state_history: dict[str, list[MarketState]] = {}
+        # Optional derivative index: Core memory stays authoritative, Cloud
+        # only indexes the market-state summary for similarity recall.
+        self._memory_runtime = None
         logger.info("MarketIntelligenceEngine initialized")
+
+    def attach_memory(self, memory_runtime: Any) -> None:
+        """Attach the Cloud memory runtime (pgvector or in-memory)."""
+        self._memory_runtime = memory_runtime
+        logger.info("Market intelligence memory attached: %s",
+                    getattr(memory_runtime, "_backend", "unknown"))
+
+    def recall_similar(self, symbol: str, query: str = "", limit: int = 5) -> dict[str, Any]:
+        """Retrieve similar historical market states for this symbol.
+
+        This is evidence for cognition only; it cannot place or size an order.
+        """
+        if self._memory_runtime is None:
+            return {"results": [], "reason": "memory_not_attached"}
+        latest = self.get_latest_state(symbol)
+        text = query or (
+            f"{symbol} {latest.regime} {latest.trend} momentum {latest.momentum} "
+            f"volatility {latest.volatility} bias {latest.market_bias}" if latest else symbol
+        )
+        try:
+            return self._memory_runtime.recall(text, top_k=limit,
+                                              filters={"symbol": symbol})
+        except Exception as exc:  # recall never blocks market analysis
+            logger.warning("Market memory recall failed: %s", type(exc).__name__)
+            return {"results": [], "reason": "recall_failed"}
 
     def analyze(self, snapshot: MarketSnapshot) -> MarketState:
         """Produce a MarketState from a MarketSnapshot."""
@@ -264,6 +292,7 @@ class MarketIntelligenceEngine:
             return {
                 "tracked_symbols": list(self._latest_states.keys()),
                 "history_depth": {s: len(h) for s, h in self._state_history.items()},
+                "memory_attached": self._memory_runtime is not None,
             }
 
     def _store_state(self, state: MarketState) -> None:
@@ -274,6 +303,31 @@ class MarketIntelligenceEngine:
             self._state_history[state.symbol].append(state)
             if len(self._state_history[state.symbol]) > 1000:
                 self._state_history[state.symbol] = self._state_history[state.symbol][-500:]
+        self._index_state(state)
+
+    def _index_state(self, state: MarketState) -> None:
+        """Index a compact state summary; never let retrieval break analysis."""
+        if self._memory_runtime is None:
+            return
+        summary = (
+            f"{state.symbol} regime={state.regime} trend={state.trend} "
+            f"momentum={state.momentum} volatility={state.volatility} "
+            f"structure={state.market_structure} bias={state.market_bias} "
+            f"confidence={state.confidence:.2f}"
+        )
+        try:
+            receipt = self._memory_runtime.remember(
+                summary,
+                {"symbol": state.symbol, "regime": state.regime,
+                 "trend": state.trend, "volatility": state.volatility,
+                 "market_bias": state.market_bias,
+                 "source": "cloud.market_intelligence"},
+                memory_id=f"market:{state.symbol}:{int(state.timestamp * 1000)}",
+            )
+            if not receipt.get("stored"):
+                logger.debug("Market state not indexed: %s", receipt.get("reason"))
+        except Exception as exc:  # noqa: BLE001 - cognition must keep running
+            logger.warning("Market state indexing failed: %s", type(exc).__name__)
 
 
 # ── Singleton ────────────────────────────────────────────────────────────────

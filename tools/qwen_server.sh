@@ -19,8 +19,10 @@ _GOVERNANCE_LOG="${_TMPDIR}/niblit_cloud_reflection.jsonl"
 # Default Windows paths
 # ─────────────────────────────────────────────
 
-DEFAULT_MODEL="C:/Users/Riyaad/llama_migration/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf"
-DEFAULT_BACKEND="C:/Users/Riyaad/llama_migration/llama.cpp/build/bin/Release/llama-server.exe"
+# The GGUF weights live on D:, not under the C: llama.cpp build tree. Override
+# with NIBLIT_MODEL_PATH or --model; a missing default fails loudly below.
+DEFAULT_MODEL="D:/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf"
+DEFAULT_BACKEND="D:/NiblitAIOS/toolchains/llama.cpp/build/bin/Release/llama-server.exe"
 DEFAULT_MODEL_ID="qwen2.5-coder-3b"
 
 # ─────────────────────────────────────────────
@@ -57,17 +59,24 @@ _normalize_path() {
   path="${path//\}/}"
   path="${path%%\}*}"
 
-  # Windows → Git Bash conversion
+  # Windows → native conversion. The drive letter and its colon must survive:
+  # this path is handed to llama-server.exe, which needs "C:/..." and rejects
+  # both the MSYS form "/c/..." and the colon-less "c/..." this function used
+  # to produce.
   if [[ "$path" =~ ^[A-Za-z]:\\ ]]; then
     local drive="${path:0:1}"
     local rest="${path:2}"
     rest="${rest//\\//}"
-    path="/${drive,,}/${rest}"
+    rest="${rest#/}"
+    path="${drive^^}:/${rest}"
   fi
 
-  # Preserve a stable absolute path for logging and tests.
+  # An already-converted MSYS path (/c/Users/...) becomes C:/Users/... rather
+  # than losing the drive entirely.
   if [[ "$path" =~ ^/[A-Za-z]/ ]]; then
-    path="${path#/}"
+    local msys_drive
+    msys_drive="$(printf '%s' "${path:1:1}" | tr 'a-z' 'A-Z')"
+    path="${msys_drive}:${path:2}"
   fi
 
   echo "$path"
