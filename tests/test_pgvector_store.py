@@ -17,6 +17,9 @@ PG_DSN = "postgresql://niblit:niblit_pass@127.0.0.1:6432/niblit"
 
 
 def test_onnx_embedder_parity_and_latency() -> None:
+    if not (ONNX_DIR / "model.onnx").is_file():
+        pytest.skip(f"ONNX e5-small model not installed at {ONNX_DIR}")
+
     embedder = OnnxEmbedder(model_dir=ONNX_DIR)
     texts = [
         "query: niblit governance vector node",

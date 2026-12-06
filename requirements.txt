@@ -23,5 +23,21 @@ requests>=2.28
 # psycopg[binary]>=3.2
 # psycopg_pool>=3.2
 
+# Direct imports in app/ reached only through tests/test_pgvector_store.py
+# (app/data/duckdb_lake.py, app/data/arrow_bridge.py,
+# app/inference/onnx_embedder.py, app/inference/tree_sitter_indexer.py). They
+# are declared here rather than in an optional block because the test module
+# imports them at import time: without them pytest aborts collection of the
+# whole suite instead of running the other 1100 tests.
+duckdb>=2.0
+pyarrow>=17
+numpy>=1.26
+onnxruntime>=1.20
+transformers>=4.40
+tree_sitter>=0.23
+tree_sitter_python>=0.23
+tree_sitter_javascript>=0.23
+tree_sitter_typescript>=0.23
+
 # Development only. Not required to run the Cloud runtime.
 pytest>=9.0.3
