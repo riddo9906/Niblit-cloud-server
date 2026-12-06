@@ -14,11 +14,18 @@ tensor payloads) and run through the same matcher, so a renamed or rebuilt file
 behind a plausible filename fails as well. Finally, an id the map omits is only a
 problem when discovery cannot supply it, mirroring the ``setdefault`` merge in
 ``app/main.py``.
+
+Cost: reading model bytes is the only expensive part, so metadata and digest
+verdicts are cached by file identity in ``$NIBLIT_MODEL_IDENTITY_CACHE`` (or the
+temp directory). The first run after a model changes pays it once; later runs are
+sub-second. ``NIBLIT_MODEL_MAP_SKIP_DIGEST=1`` skips the digest test outright and
+reports a skip, never a pass, for a deliberately faster local run.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import tempfile
@@ -84,7 +91,13 @@ def _metadata_canonical_id(metadata: dict[str, object]) -> str | None:
 # new key and is re-read, and the version string invalidates the cache whenever
 # the derivation changes.
 IDENTITY_CACHE_VERSION = "artifact-identity/1"
-IDENTITY_CACHE_PATH = Path(tempfile.gettempdir()) / "niblit-model-identity-cache.json"
+
+
+def _identity_cache_path() -> Path:
+    """Resolved per call: pytest's root conftest redirects the temp directory."""
+    configured = (os.getenv("NIBLIT_MODEL_IDENTITY_CACHE") or "").strip()
+    root = Path(configured) if configured else Path(tempfile.gettempdir())
+    return root / "niblit-model-identity-cache.json"
 _IDENTITY_MEMO: dict[tuple[str, int, int, int], dict[str, str | None]] = {}
 _DIGEST_MEMO: dict[tuple[str, int, int, int], str] = {}
 _IDENTITY_DISK_CACHE: dict[str, dict[str, str | None]] | None = None
@@ -107,7 +120,7 @@ def _identity_disk_cache() -> dict[str, dict[str, str | None]]:
     global _IDENTITY_DISK_CACHE
     if _IDENTITY_DISK_CACHE is None:
         try:
-            loaded = json.loads(IDENTITY_CACHE_PATH.read_text(encoding="utf-8"))
+            loaded = json.loads(_identity_cache_path().read_text(encoding="utf-8"))
             _IDENTITY_DISK_CACHE = loaded if isinstance(loaded, dict) else {}
         except (OSError, ValueError):
             _IDENTITY_DISK_CACHE = {}
@@ -120,7 +133,7 @@ def _remember(cache_key: str, entry: dict[str, str | None]) -> None:
     while len(cache) > 64:
         cache.pop(next(iter(cache)))
     try:
-        IDENTITY_CACHE_PATH.write_text(json.dumps(cache), encoding="utf-8")
+        _identity_cache_path().write_text(json.dumps(cache), encoding="utf-8")
     except OSError:
         pass
 
@@ -261,6 +274,38 @@ def _omitted_required_models(model_map: dict[str, str], discovered: dict[str, ob
     return sorted(_routing_required_model_ids() - catalogue)
 
 
+def test_env_local_model_map_matches_pinned_artifacts() -> None:
+    """The mapped files must be the exact artifacts pinned for their ids.
+
+    Separated from the rest of the operator check because this is the only
+    stage that reads model bytes: it is skipped by an explicit opt-out, so a
+    fast local run reports a skip rather than a pass, and CI (no `.env.local`)
+    never reaches it at all.
+    """
+    if (os.getenv("NIBLIT_MODEL_MAP_SKIP_DIGEST") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }:
+        pytest.skip("NIBLIT_MODEL_MAP_SKIP_DIGEST set: artifact digests not verified this run")
+
+    raw = _load_dotenv(REPO_ROOT / ".env.local").get("GGUF_MODELS_JSON", "")
+    if not raw:
+        pytest.skip(".env.local does not configure GGUF_MODELS_JSON on this machine")
+
+    model_map = json.loads(raw)
+    assert isinstance(model_map, dict), "GGUF_MODELS_JSON must be a JSON object"
+
+    drifted = _pinned_artifact_problems(model_map, _pinned_identities())
+    assert not drifted, (
+        "GGUF_MODELS_JSON paths must hold the exact artifact pinned for their id "
+        f"(config/model-artifact-identities.json) differs: {drifted}. A rebuild that "
+        "keeps its name and size is only caught by its digest; after a deliberate "
+        "upgrade run scripts/pin_model_artifacts.py and commit the new pin."
+    )
+
+
 @pytest.mark.parametrize(("canonical_id", "needles"), _MATCHERS)
 def test_every_matcher_pair_identifies_its_own_id(
     canonical_id: str, needles: tuple[str, ...]
@@ -364,7 +409,9 @@ def test_matching_gguf_files_are_accepted() -> None:
 
 
 def _isolate_identity_cache(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(sys.modules[__name__], "IDENTITY_CACHE_PATH", tmp_path / "cache.json")
+    monkeypatch.setattr(
+        sys.modules[__name__], "_identity_cache_path", lambda: tmp_path / "cache.json"
+    )
     monkeypatch.setattr(sys.modules[__name__], "_IDENTITY_MEMO", {})
     monkeypatch.setattr(sys.modules[__name__], "_DIGEST_MEMO", {})
     monkeypatch.setattr(sys.modules[__name__], "_IDENTITY_DISK_CACHE", None)
@@ -568,14 +615,6 @@ def test_env_local_model_map_is_consistent() -> None:
         "GGUF_MODELS_JSON paths must hold the model their key names; the files' "
         f"own metadata disagrees: {mislabelled}. A renamed or rebuilt GGUF under "
         "a plausible filename serves the wrong weights."
-    )
-
-    drifted = _pinned_artifact_problems(model_map, _pinned_identities())
-    assert not drifted, (
-        "GGUF_MODELS_JSON paths must hold the exact artifact pinned for their id "
-        f"(config/model-artifact-identities.json) differs: {drifted}. A rebuild that "
-        "keeps its name and size is only caught by its digest; after a deliberate "
-        "upgrade run scripts/pin_model_artifacts.py and commit the new pin."
     )
 
     if not Path(gguf_model_dir()).is_dir():

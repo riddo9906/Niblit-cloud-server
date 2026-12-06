@@ -91,6 +91,24 @@ See `.env.example` for all options.
 | `NIBLIT_N_UBATCH` | `512` | llama.cpp micro-batch size hint |
 | `NIBLIT_CONTEXT_RESERVE_TOKENS` | `512` | reserved context for stability guards |
 
+### Model identity contract
+
+`GGUF_MODELS_JSON` bypasses filename discovery, so its keys must be canonical
+model ids and every path must hold the artifact pinned for that id in
+`config/model-artifact-identities.json`.
+`tests/test_env_model_map_contract.py` enforces the key, the filename, the
+GGUF metadata name and the SHA-256, and CI runs that file before the general
+suite. After a deliberate artifact change (quant upgrade, new build),
+regenerate the pins and commit the diff:
+
+```bash
+python scripts/pin_model_artifacts.py
+```
+
+Metadata and digest verdicts are cached by file identity, so the parse cost is
+paid once per artifact version. `NIBLIT_MODEL_MAP_SKIP_DIGEST=1` skips the
+digest stage for a fast local run and reports a skip, never a pass.
+
 ### Cognitive Runtime (Phase Ω.7)
 
 | Variable | Default | Description |

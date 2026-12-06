@@ -346,6 +346,7 @@ python -m pytest -q
 python -m pytest tests/test_api.py -q           # Backward compat (13 tests)
 python -m pytest tests/test_cognitive_runtime.py -q  # Cognitive runtime (92 tests)
 python -m pytest tests/test_runtime_tooling_layer.py -q  # Tooling layer (63 tests)
+python -m pytest tests/test_env_model_map_contract.py -q  # Model map / GGUF artifact identity
 
 # Targeted
 python -m pytest tests/test_runtime_tooling_layer.py -k "profile" -q
@@ -411,7 +412,8 @@ Schema-v2 signal fields: `signal`, `confidence`, `regime`, `coherence_score`,
 
 ## Contributing
 
-1. Run `python -m pytest -q` before committing — all 155 tests must pass
+1. Run `python -m pytest -q` before committing — the full suite must pass,
+   including the model-map contract (first run reads model bytes; see README)
 2. New tooling must target at minimum: `local-linux`, `termux-local`, `cloud-server` profiles
 3. Governance mode names must match `GOVERNANCE_MODES` in `tools/lib/sidecar_client.py`
 4. Schema-v2 envelope field additions must be normalized in `normalize_envelope()`
