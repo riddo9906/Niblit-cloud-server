@@ -61,6 +61,12 @@ jobs:
           print(f'All Python files parse cleanly')
           EOF
 
+      - name: Model map contract — canonical ids must name their own GGUF
+        # GGUF_MODELS_JSON bypasses filename discovery, so a drifted key or a
+        # canonical id on another model's file must fail here, not at runtime.
+        # .env.local is gitignored; CI judges the tracked .env.example map.
+        run: python -m pytest -q --tb=short tests/test_env_model_map_contract.py tests/test_model_discovery_contract.py tests/test_local_models.py
+
       - name: Run test suite
         run: python -m pytest -q --tb=short
 

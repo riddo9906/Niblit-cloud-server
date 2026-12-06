@@ -204,6 +204,17 @@ RECOMMENDED_ROLE = {
     CONTEXT_MODEL_ID: "context-agent",
 }
 
+# Canonical registry ids. An explicit ``GGUF_MODELS_JSON`` map (normally set
+# in the gitignored ``.env.local``) bypasses filename discovery and names model
+# ids directly, so it may only use these keys: any other spelling registers a
+# model no other subsystem knows about.
+CANONICAL_MODEL_IDS: frozenset[str] = frozenset(RECOMMENDED_ROLE)
+
+
+def unknown_model_map_keys(model_map: dict[str, Any]) -> list[str]:
+    """Return the keys of an explicit model map that are not canonical ids."""
+    return sorted(str(key) for key in model_map if str(key) not in CANONICAL_MODEL_IDS)
+
 
 @dataclass
 class LocalModelSpec:
