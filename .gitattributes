@@ -1,0 +1,2 @@
+# Bound-mounted into the pgbouncer container: the shebang and line endings must stay LF.
+deploy/postgres/pgbouncer-entrypoint.sh text eol=lf

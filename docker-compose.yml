@@ -5,7 +5,8 @@ services:
     environment:
       POSTGRES_DB: niblit
       POSTGRES_USER: niblit
-      POSTGRES_PASSWORD: niblit_pass
+      # Required. No default: a built-in working credential is a credential.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set (see .env.example)}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./deploy/postgres:/docker-entrypoint-initdb.d
@@ -25,13 +26,15 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: "postgres://niblit:niblit_pass@postgres:5432/niblit"
+      DATABASE_URL: "postgres://niblit:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/niblit"
       POOL_MODE: transaction
       SERVER_RESET_QUERY: "DISCARD ALL"
       MAX_CLIENT_CONN: "512"
       DEFAULT_POOL_SIZE: "32"
+    entrypoint: ["/bin/sh", "/usr/local/bin/render-pgbouncer-config.sh"]
     volumes:
-      - ./deploy/postgres/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini:ro
+      - ./deploy/postgres/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini.template:ro
+      - ./deploy/postgres/pgbouncer-entrypoint.sh:/usr/local/bin/render-pgbouncer-config.sh:ro
     ports:
       - "127.0.0.1:6432:6432"
     healthcheck:
@@ -50,7 +53,7 @@ services:
       DB: postgres12
       DB_PORT: "5432"
       POSTGRES_USER: niblit
-      POSTGRES_PWD: niblit_pass
+      POSTGRES_PWD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_SEEDS: postgres
     ports:
       - "127.0.0.1:7233:7233"

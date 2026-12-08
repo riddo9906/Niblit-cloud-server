@@ -16,7 +16,7 @@ HEALTHY_LOCAL = {"8801": True, "8794": True, "8795": True}
 
 def test_expired_quick_tunnel_dns_is_distinct_from_local_health():
     result = diagnose_external_mcp_endpoint(
-        endpoint_url="https://sufficient-legislation-issued-icq.trycloudflare.com/mcp",
+        endpoint_url="https://expired-quick-tunnel.example.trycloudflare.com/mcp",
         dns_resolved=False,
         local_health=HEALTHY_LOCAL,
         transport_error="ERR_NAME_NOT_RESOLVED",
@@ -29,7 +29,7 @@ def test_expired_quick_tunnel_dns_is_distinct_from_local_health():
 
 def test_unauthenticated_401_is_expected_when_local_origin_is_healthy():
     result = diagnose_external_mcp_endpoint(
-        endpoint_url="https://impact-seq-clinton-debian.trycloudflare.com/mcp",
+        endpoint_url="https://active-quick-tunnel.example.trycloudflare.com/mcp",
         dns_resolved=True,
         local_health=HEALTHY_LOCAL,
         public_http_status=401,
@@ -66,7 +66,7 @@ def test_connection_closed_is_transport_failure_not_restart_instruction():
 def test_readiness_exposes_endpoint_diagnosis_and_keeps_paper_defaults():
     result = build_end_to_end_gate_readiness(
         local_health=HEALTHY_LOCAL,
-        external_endpoint_url="https://impact-seq-clinton-debian.trycloudflare.com/mcp",
+        external_endpoint_url="https://active-quick-tunnel.example.trycloudflare.com/mcp",
         external_dns_resolved=True,
         external_http_status=401,
     )

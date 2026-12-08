@@ -26,13 +26,13 @@ def main() -> None:
 
     healthy_local = {"8801": True, "8794": True, "8795": True}
     expired = diagnose_external_mcp_endpoint(
-        endpoint_url="https://sufficient-legislation-issued-icq.trycloudflare.com/mcp",
+        endpoint_url="https://expired-quick-tunnel.example.trycloudflare.com/mcp",
         dns_resolved=False,
         local_health=healthy_local,
         transport_error="ERR_NAME_NOT_RESOLVED",
     )
     active_unauthenticated = diagnose_external_mcp_endpoint(
-        endpoint_url="https://impact-seq-clinton-debian.trycloudflare.com/mcp",
+        endpoint_url="https://active-quick-tunnel.example.trycloudflare.com/mcp",
         dns_resolved=True,
         local_health=healthy_local,
         public_http_status=401,
@@ -92,7 +92,7 @@ def main() -> None:
     release_manifest = json.loads(release_manifest_path.read_text(encoding="utf-8")) if release_manifest_path.is_file() else None
     readiness = build_end_to_end_gate_readiness(
         local_health=healthy_local, release_manifest=release_manifest,
-        external_endpoint_url="https://impact-seq-clinton-debian.trycloudflare.com/mcp",
+        external_endpoint_url="https://active-quick-tunnel.example.trycloudflare.com/mcp",
         external_dns_resolved=True,
         external_http_status=401,
     )

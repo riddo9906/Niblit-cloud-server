@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import numpy as np
 import pytest
@@ -13,7 +14,12 @@ from app.inference.tree_sitter_indexer import extract_symbols_from_source
 from app.observability.tracing import sanitize_span_attributes
 
 ONNX_DIR = Path(r"D:\models\onnx\e5-small")
-PG_DSN = "postgresql://niblit:niblit_pass@127.0.0.1:6432/niblit"
+# Supply the real credential through the environment; there is no
+# committed default. Without it the connectivity test skips.
+PG_DSN = os.environ.get(
+    "NIBLIT_TEST_PG_DSN",
+    "postgresql://niblit:CHANGE_ME@127.0.0.1:6432/niblit",
+)
 
 
 def test_onnx_embedder_parity_and_latency() -> None:

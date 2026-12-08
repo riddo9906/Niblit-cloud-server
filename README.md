@@ -274,3 +274,13 @@ This enables edge/phone/cloud hybrid topology planning without breaking existing
 - All existing provider routes (`hf`, `local`, `kimi`, `claude`) continue to work.
 - The `model: "local"` alias from Niblit's `QwenLocalBrain` is still handled.
 - Constitutional governance is **strict by default** — set `NIBLIT_CG_STRICT=0` for permissive (log-only) mode during migration.
+
+## Committed-code hygiene
+
+Committed files must not contain absolute personal paths, machine or device
+hostnames, tunnel hostnames or account names. Runtime configuration — gateway
+origins, allowed hosts, credentials — belongs in the environment or build
+configuration, with a documented placeholder in `.env.example`. Tests assert
+against those placeholders, never against a real device name. Required settings
+have no default and fail closed naming the variable: a default credential that
+works is a credential, whatever its binding.
