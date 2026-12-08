@@ -4,7 +4,46 @@ from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-PROTECTED_POSITION_ID = "622748453"
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_TRADING_BACKEND,
+    PROTECTED_POSITION_ID,
+)
+MQL5_COMMENT_MAX = 25
+
+
+def _bounded_comment(comment: str, max_len: int = MQL5_COMMENT_MAX) -> str:
+    """Bound MQL5 comment to maximum length."""
+    if len(comment) > max_len:
+        return comment[: max_len - 1] + "..."
+    return comment
+
+
+def resolve_mt5_filling_mode(module, filling_mode=None):
+    """Resolve MT5 filling mode with falsy 0 coercion guard.
+
+    Mappings:
+      1 -> ORDER_FILLING_FOK (0)
+      2 -> ORDER_FILLING_IOC (1)
+      3 -> ORDER_FILLING_IOC (1)
+      explicit 0 -> ORDER_FILLING_RETURN (2)
+      missing/default -> ORDER_FILLING_IOC (1) only
+    """
+    if filling_mode is not None:
+        # Explicit filling_mode provided
+        fm = getattr(module, "ORDER_FILLING_FOK", 0)
+        ioc = getattr(module, "ORDER_FILLING_IOC", 1)
+        ret = getattr(module, "ORDER_FILLING_RETURN", 2)
+        if filling_mode == 0:
+            return ret
+        elif filling_mode == 1:
+            return fm
+        elif filling_mode == 2 or filling_mode == 3:
+            return ioc
+        else:
+            return ioc  # default fallback
+    else:
+        # No filling_mode attr on module - defaults to IOC(1) only
+        return getattr(module, "ORDER_FILLING_IOC", 1)
 
 
 def build_mt5_market_request(
@@ -45,7 +84,7 @@ def build_mt5_market_request(
         "tp": tp,
         "deviation": int(deviation),
         "magic": int(magic),
-        "comment": "niblit_governed_preflight",
+        "comment": _bounded_comment("niblit_adaptive_sltp"),
         "type_time": mt5_module.ORDER_TIME_GTC,
         "type_filling": mt5_module.ORDER_FILLING_IOC,
     }
@@ -74,34 +113,38 @@ def gated_order_check_and_send(
     request: Dict[str, Any],
     core_approved: bool = False,
     execute_send: bool = False,
+    core_approval_id: str | None = None,
+    core_lease_id: str | None = None,
+    trace_id: str | None = None,
 ) -> Dict[str, Any]:
-    """Run mt5.order_check() first; only call order_send() when explicitly approved and check passes."""
+    """Send only when this invocation carries both Core authority receipts."""
+    if not (core_approved and execute_send and core_approval_id and core_lease_id and trace_id):
+        return {
+            "dispatched": False,
+            "backend_default": DEFAULT_TRADING_BACKEND,
+            "excluded_position_id": PROTECTED_POSITION_ID,
+            "core_approved": bool(core_approved),
+            "blocked_reason": "core_approval_and_lease_required",
+            "trace_id": trace_id,
+        }
     check_dict = _to_result_dict(mt5_module.order_check(request))
     retcode = int(check_dict.get("retcode", -1))
 
     if retcode != 0:
         return {
             "dispatched": False,
-            "backend_default": "paper",
+            "backend_default": DEFAULT_TRADING_BACKEND,
             "excluded_position_id": PROTECTED_POSITION_ID,
             "core_approved": bool(core_approved),
             "blocked_reason": "order_check_failed",
             "order_check": check_dict,
-        }
-
-    if not (core_approved and execute_send):
-        return {
-            "dispatched": False,
-            "backend_default": "paper",
-            "excluded_position_id": PROTECTED_POSITION_ID,
-            "core_approved": bool(core_approved),
-            "order_check": check_dict,
+            "trace_id": trace_id,
         }
 
     send_dict = _to_result_dict(mt5_module.order_send(request))
     return {
         "dispatched": True,
-        "backend_default": "paper",
+        "backend_default": DEFAULT_TRADING_BACKEND,
         "excluded_position_id": PROTECTED_POSITION_ID,
         "core_approved": True,
         "order_check": check_dict,
@@ -218,7 +261,7 @@ def screen_affordable_symbols(
         else:
             rejected.append(res)
     return {
-        "backend_default": "paper",
+        "backend_default": DEFAULT_TRADING_BACKEND,
         "dispatched": False,
         "excluded_position_id": PROTECTED_POSITION_ID,
         "affordable_symbols": affordable,
@@ -244,7 +287,7 @@ def build_mt5_sltp_modify_request(
         "sl": float(sl),
         "tp": float(tp),
         "magic": int(magic),
-        "comment": "niblit_adaptive_sltp_tighten",
+        "comment": _bounded_comment("niblit_adaptive_sltp"),
     }
 
 
@@ -256,10 +299,16 @@ def build_mt5_close_position_request(
     volume: float,
     deviation: int = 20,
     magic: int = 879101,
+    comment: str = "niblit_early_loss_cut",
 ) -> Dict[str, Any]:
-    """Build official TRADE_ACTION_DEAL opposite-side close request, excluding 622748453."""
+    """Build official TRADE_ACTION_DEAL opposite-side close request, excluding 622748453.
+
+    The comment is bounded to MQL5_COMMENT_MAX (25 chars) to prevent
+    MQL5 error: comment too long.
+    """
     if str(position_ticket) == PROTECTED_POSITION_ID:
         raise ValueError(f"Protected position {PROTECTED_POSITION_ID} cannot be closed")
+    comment = _bounded_comment(comment)
     tick = mt5_module.symbol_info_tick(symbol)
     if tick is None:
         raise ValueError(f"Tick unavailable for {symbol}")
@@ -279,7 +328,7 @@ def build_mt5_close_position_request(
         "price": price,
         "deviation": int(deviation),
         "magic": int(magic),
-        "comment": "niblit_adaptive_early_loss_cut",
+        "comment": comment,
         "type_time": getattr(mt5_module, "ORDER_TIME_GTC", 0),
         "type_filling": getattr(mt5_module, "ORDER_FILLING_IOC", 1),
     }

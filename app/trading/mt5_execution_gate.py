@@ -49,7 +49,7 @@ def evaluate_order_execution_gate(
         return {
             "allowed": False,
             "dispatched": False,
-            "backend_mode": "paper",
+            "backend_mode": effective_backend,
             "max_steps_per_call": MAX_STEPS_PER_CALL,
             "reason": "Paper mode active; no live or demo broker order dispatched",
             "governed_request": governed,

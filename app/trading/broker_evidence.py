@@ -36,12 +36,13 @@ from typing import Any, Mapping
 from .demo_verification import MAX_OBSERVATION_AGE_SECONDS
 from .fx_sizing import AccountEvidence
 from .instrument_spec import InstrumentSpec, InstrumentSpecError
-
-CORE_DESK_URL_ENV = "NIBLIT_CORE_DESK_URL"
-CORE_DESK_TOKEN_ENV = "NIBLIT_CORE_DESK_TOKEN"
+from .mt5_governance import (  # single governance source
+    CORE_DESK_TOKEN_ENV,
+    CORE_DESK_URL_ENV,
+    DEMO_SCHEMA_VERSIONS,
+)
 
 MARKET_PATH = "/demo/market"
-DEMO_SCHEMA_VERSIONS = frozenset({"exness-demo/1", "mt5-demo/1"})
 SPEC_FIELD_PROVENANCE = "mt5_symbol_info"
 
 

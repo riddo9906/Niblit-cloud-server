@@ -6,7 +6,10 @@ from typing import Any, Dict, List
 
 from app.trading.cloud_structural_diagnostics import build_cloud_structural_diagnostic_report
 
-PROTECTED_POSITION_ID = "622748453"
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_TRADING_BACKEND,
+    PROTECTED_POSITION_ID,
+)
 
 
 def build_master_release_readiness(
@@ -30,7 +33,7 @@ def build_master_release_readiness(
     )
     return {
         "release_tag": release_tag,
-        "trading_backend_default": "paper",
+        "trading_backend_default": DEFAULT_TRADING_BACKEND,
         "dispatched_default": False,
         "excluded_position_id": PROTECTED_POSITION_ID,
         "skill_mirror_parity": f"{parity_roots_matched}/{total_parity_roots}",

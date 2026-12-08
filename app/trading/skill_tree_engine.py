@@ -6,7 +6,10 @@ from typing import Any, Dict, List
 
 from app.trading.chat_approval_gate import create_skill_or_file_approval_request
 
-PROTECTED_POSITION_ID = "622748453"
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_TRADING_BACKEND,
+    PROTECTED_POSITION_ID,
+)
 
 
 def build_skill_tree_gap_report(
@@ -55,6 +58,6 @@ def build_skill_tree_gap_report(
         "gaps": gap_items,
         "approval_request": approval_request,
         "self_grant_permitted": False,
-        "trading_backend_default": "paper",
+        "trading_backend_default": DEFAULT_TRADING_BACKEND,
         "protected_position_excluded": PROTECTED_POSITION_ID,
     }

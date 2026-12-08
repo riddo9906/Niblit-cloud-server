@@ -527,6 +527,11 @@ class ModelManager:
         if os.getenv('NIBLIT_CLOUD_SHARED_GGUF','0')=='1' and model_id=='qwen2.5-coder-3b':
             from app.shared_gguf import SharedGGUFEngine
             return SharedGGUFEngine
+        backend = os.getenv('NIBLIT_CLOUD_INFERENCE_BACKEND', '').strip().lower()
+        server_bin = os.getenv('NIBLIT_LLAMA_SERVER_BIN', '').strip()
+        if backend == 'llama_server' and server_bin and os.path.isfile(server_bin):
+            from app.llama_server_engine import LlamaServerEngine
+            return LlamaServerEngine
         return GGUFEngine
 
     def reload_model(self, model_id: str) -> bool:
@@ -940,6 +945,23 @@ def create_app(model_manager: Any | None = None, config: Any | None = None) -> F
         description="Niblit Cloud Server — inference layer. Backward compatible with OpenAI, HF, llama.cpp.",
         lifespan=lifespan,
     )
+    try:
+        from fastapi.middleware.cors import CORSMiddleware
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=[
+                "http://localhost:5173",
+                "http://127.0.0.1:5173",
+                "tauri://localhost",
+                "http://tauri.localhost",
+                "https://niblit.local",
+            ],
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+    except Exception:
+        pass
     from app.shared_gguf import delegated_token
     @app.middleware('http')
     async def task_delegation_context(request, call_next):
@@ -1722,6 +1744,76 @@ def create_app(model_manager: Any | None = None, config: Any | None = None) -> F
                 logger.warning("switch_model: orchestrator registration failed: %s", exc)
         logger.info("Model switch requested: %s -> %s", previous, payload.model_id)
         return {"status": "switched", "active_model": payload.model_id, "previous_model": previous, "reloaded": reloaded}
+
+    class EmbeddingsRequest(BaseModel):
+        input: str | list[str]
+        model: str = "e5-small-onnx-384"
+        input_type: str = "text"  # query | passage | text
+
+    @app.post("/v1/embeddings")
+    def create_embeddings(payload: EmbeddingsRequest) -> dict[str, Any]:
+        from app.inference.onnx_embedder import OnnxEmbedder
+        texts = [payload.input] if isinstance(payload.input, str) else list(payload.input)
+        if not texts or len(texts) > 64:
+            raise HTTPException(status_code=400, detail="input must contain 1..64 strings")
+        kind = (payload.input_type or "text").strip().lower()
+        prefix = "query: " if kind == "query" else ("passage: " if kind == "passage" else "")
+        prefixed = [f"{prefix}{t}" for t in texts]
+        embedder = getattr(app.state, "_onnx_embedder", None)
+        if embedder is None:
+            model_dir = os.getenv("NIBLIT_ONNX_EMBED_DIR", r"D:\models\onnx\e5-small")
+            embedder = OnnxEmbedder(model_dir=model_dir)
+            app.state._onnx_embedder = embedder
+        vecs = embedder.embed_texts(prefixed)
+        dims = int(vecs.shape[1]) if len(vecs.shape) == 2 else 384
+        return {
+            "object": "list",
+            "model": payload.model,
+            "dimensions": dims,
+            "preprocessing": f"e5.{kind}",
+            "data": [
+                {"object": "embedding", "index": idx, "embedding": vec.tolist()}
+                for idx, vec in enumerate(vecs)
+            ],
+        }
+
+    class RerankRequest(BaseModel):
+        query: str
+        documents: list[str]
+        top_n: int | None = None
+        model: str = "e5-small-onnx-384"
+
+    @app.post("/v1/rerank")
+    def rerank_documents(payload: RerankRequest) -> dict[str, Any]:
+        import numpy as np
+        from app.inference.onnx_embedder import OnnxEmbedder
+        if not payload.documents:
+            return {"model": payload.model, "results": []}
+        embedder = getattr(app.state, "_onnx_embedder", None)
+        if embedder is None:
+            model_dir = os.getenv("NIBLIT_ONNX_EMBED_DIR", r"D:\models\onnx\e5-small")
+            embedder = OnnxEmbedder(model_dir=model_dir)
+            app.state._onnx_embedder = embedder
+        q_vec = embedder.embed_texts([f"query: {payload.query}"])[0]
+        d_vecs = embedder.embed_texts([f"passage: {doc}" for doc in payload.documents])
+        scores = np.dot(d_vecs, q_vec).tolist()
+        ranked = sorted(
+            [{"index": i, "relevance_score": float(s), "document": payload.documents[i]} for i, s in enumerate(scores)],
+            key=lambda item: item["relevance_score"],
+            reverse=True,
+        )
+        if payload.top_n is not None and payload.top_n > 0:
+            ranked = ranked[: int(payload.top_n)]
+        return {"model": payload.model, "results": ranked}
+
+    @app.get("/v1/runtime/resources")
+    def runtime_resources() -> dict[str, Any]:
+        manager: ModelManager = app.state.model_manager
+        return {
+            "active_model": manager.get_active_model_id() or "",
+            "loaded_models": [m["id"] for m in manager.list_models() if m.get("loaded")],
+            "backend": os.getenv("NIBLIT_CLOUD_INFERENCE_BACKEND", "llama_cpp"),
+        }
 
     @app.get("/v1/runtime/reflection")
     def runtime_reflection() -> dict[str, Any]:

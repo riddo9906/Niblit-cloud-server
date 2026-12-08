@@ -148,9 +148,127 @@
   el("tabChat").onclick = () => {
     el("chatPane").classList.remove("hidden");
     el("marketPane").classList.add("hidden");
+    el("desktopPane").classList.add("hidden");
+    stopDesktopFeed();
   };
   el("tabMarket").onclick = () => {
     el("marketPane").classList.remove("hidden");
     el("chatPane").classList.add("hidden");
+    el("desktopPane").classList.add("hidden");
+    stopDesktopFeed();
   };
+  el("tabDesktop").onclick = async () => {
+    el("desktopPane").classList.remove("hidden");
+    el("chatPane").classList.add("hidden");
+    el("marketPane").classList.add("hidden");
+    await refreshDesktopState();
+  };
+
+  let desktopTimer = null;
+  let desktopRunning = false;
+  let desktopBusy = false;
+  let desktopMonitors = [{ index: 0, left: 0, top: 0, width: 1920, height: 1080 }];
+  let lastBlobUrl = null;
+
+  async function refreshDesktopState() {
+    try {
+      const info = await api("/mobile/desktop/state");
+      const mons = info.displays?.monitors || [];
+      if (mons.length) {
+        desktopMonitors = mons;
+        const sel = el("desktopMonitor");
+        sel.replaceChildren();
+        for (const m of mons) {
+          const opt = document.createElement("option");
+          opt.value = String(m.index);
+          opt.textContent = `Monitor ${m.index} (${m.width}×${m.height})`;
+          sel.append(opt);
+        }
+      }
+      const lvl = info.state?.status?.permissions?.level ?? "?";
+      el("desktopStatus").textContent = `Connected · Permission Level ${lvl}`;
+    } catch (err) {
+      el("desktopStatus").textContent = err.message;
+    }
+  }
+
+  async function pullDesktopFrame() {
+    if (!desktopRunning || desktopBusy) return;
+    desktopBusy = true;
+    try {
+      const mon = el("desktopMonitor").value || "0";
+      const res = await fetch(
+        `${origin()}/mobile/desktop/frame?monitor=${encodeURIComponent(mon)}&max_width=1024&quality=60&_t=${Date.now()}`,
+        { headers: { Authorization: "Bearer " + bearer } }
+      );
+      if (!res.ok) throw Error("Frame HTTP " + res.status);
+      const blob = await res.blob();
+      const nextUrl = URL.createObjectURL(blob);
+      el("desktopFeed").src = nextUrl;
+      if (lastBlobUrl) URL.revokeObjectURL(lastBlobUrl);
+      lastBlobUrl = nextUrl;
+    } catch (err) {
+      el("desktopStatus").textContent = err.message;
+    } finally {
+      desktopBusy = false;
+    }
+  }
+
+  function startDesktopFeed() {
+    if (!bearer) { el("desktopStatus").textContent = "Sign in first."; return; }
+    stopDesktopFeed();
+    desktopRunning = true;
+    el("desktopToggle").textContent = "Pause Live";
+    const fps = Number(el("desktopFps").value || 4);
+    pullDesktopFrame();
+    desktopTimer = setInterval(pullDesktopFrame, Math.max(100, Math.round(1000 / fps)));
+  }
+
+  function stopDesktopFeed() {
+    desktopRunning = false;
+    if (desktopTimer) { clearInterval(desktopTimer); desktopTimer = null; }
+    el("desktopToggle").textContent = "Start Live";
+  }
+
+  async function sendDesktopControl(action, params = {}) {
+    try {
+      const res = await api("/mobile/desktop/control", { action, params });
+      el("desktopStatus").textContent = `Executed ${action} (${res.status || "ok"})`;
+      setTimeout(pullDesktopFrame, 120);
+    } catch (err) {
+      el("desktopStatus").textContent = err.message;
+    }
+  }
+
+  el("desktopToggle").onclick = () => desktopRunning ? stopDesktopFeed() : startDesktopFeed();
+  el("desktopFps").onchange = () => { if (desktopRunning) startDesktopFeed(); };
+  el("desktopMonitor").onchange = () => { if (desktopRunning) pullDesktopFrame(); };
+  el("desktopUnlock").onclick = () => sendDesktopControl("security.set_level", { level: 2, confirm: true, reason: "Mobile remote control" });
+  el("desktopStop").onclick = () => sendDesktopControl("security.emergency_stop", { reason: "Mobile operator stop" });
+  el("desktopFeed").onclick = (e) => {
+    const img = el("desktopFeed");
+    const rect = img.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const monIdx = Number(el("desktopMonitor").value || 0);
+    const mon = desktopMonitors.find((m) => m.index === monIdx) || desktopMonitors[0];
+    const rx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    const x = Math.round(mon.left + rx * mon.width);
+    const y = Math.round(mon.top + ry * mon.height);
+    sendDesktopControl(el("desktopAction").value || "input.click", { x, y });
+  };
+  el("desktopSendText").onclick = async () => {
+    const txt = el("desktopText").value;
+    if (!txt) return;
+    await sendDesktopControl("input.type", { text: txt });
+    el("desktopText").value = "";
+  };
+  document.querySelectorAll("[data-dkey]").forEach((b) => {
+    b.onclick = () => sendDesktopControl("input.key", { key: b.dataset.dkey });
+  });
+  document.querySelectorAll("[data-dhotkey]").forEach((b) => {
+    b.onclick = () => sendDesktopControl("input.hotkey", { keys: b.dataset.dhotkey.split("+") });
+  });
+  el("desktopScrollUp").onclick = () => sendDesktopControl("input.scroll", { amount: 4 });
+  el("desktopScrollDown").onclick = () => sendDesktopControl("input.scroll", { amount: -4 });
 })();

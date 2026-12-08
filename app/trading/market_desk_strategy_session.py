@@ -10,7 +10,10 @@ from app.trading.session_3h_adaptive_controller import (
     evaluate_adaptive_loss_cut,
 )
 
-PROTECTED_POSITION_ID = "622748453"
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_TRADING_BACKEND,
+    PROTECTED_POSITION_ID,
+)
 
 
 @dataclass
@@ -88,7 +91,7 @@ def generate_marked_chart_strategy(
             "signal": "HOLD",
             "rationale": "Insufficient candles for pattern structure confirmation",
             "chart_markers": [],
-            "backend_default": "paper",
+            "backend_default": DEFAULT_TRADING_BACKEND,
             "dispatched": False,
             "requires_core_approval": True,
         }
@@ -131,7 +134,7 @@ def generate_marked_chart_strategy(
             "with early loss-cut before hard SL"
         ),
         "chart_markers": markers,
-        "backend_default": "paper",
+        "backend_default": DEFAULT_TRADING_BACKEND,
         "dispatched": False,
         "requires_core_approval": True,
     }

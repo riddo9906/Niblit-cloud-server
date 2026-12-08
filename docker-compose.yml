@@ -52,7 +52,6 @@ services:
       POSTGRES_USER: niblit
       POSTGRES_PWD: niblit_pass
       POSTGRES_SEEDS: postgres
-      DYNAMIC_CONFIG_FILE_PATH: config/dynamicconfig/development-sql.yaml
     ports:
       - "127.0.0.1:7233:7233"
 

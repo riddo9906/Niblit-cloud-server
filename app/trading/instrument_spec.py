@@ -26,11 +26,12 @@ import math
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from app.trading.mt5_governance import SYMBOL_TRADE_MODE_FULL  # single governance source
+
 SPEC_SCHEMA = "niblit.instrument-spec/1"
 
 # MT5 SYMBOL_TRADE_MODE_FULL. Anything else (disabled, close-only, long-only,
 # short-only) may not be opened in both directions and is refused for entries.
-TRADE_MODE_FULL = 4
 
 # MT5 trade calculation modes this engine understands. FOREX and CFD share the
 # same loss formula; FUTURES/EXCHANGE modes have contract-specific value rules
@@ -155,7 +156,10 @@ class InstrumentSpec:
 
     @property
     def tradable(self) -> bool:
-        return self.trade_mode == TRADE_MODE_FULL and self.trade_calc_mode in SUPPORTED_CALC_MODES
+        return (
+            self.trade_mode == SYMBOL_TRADE_MODE_FULL
+            and self.trade_calc_mode in SUPPORTED_CALC_MODES
+        )
 
     @property
     def spec_id(self) -> str:

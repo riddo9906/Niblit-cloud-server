@@ -13,7 +13,10 @@ from app.trading.session_3h_adaptive_controller import (
     evaluate_session_cycle,
 )
 
-PROTECTED_POSITION_ID = "622748453"
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_TRADING_BACKEND,
+    PROTECTED_POSITION_ID,
+)
 
 
 def run_non_dispatched_preflight_and_cycle(
@@ -50,7 +53,7 @@ def run_non_dispatched_preflight_and_cycle(
         execute_live_send=False,
     )
     return {
-        "backend_default": "paper",
+        "backend_default": DEFAULT_TRADING_BACKEND,
         "dispatched": False,
         "excluded_position_id": PROTECTED_POSITION_ID,
         "terminal_probe": probe,

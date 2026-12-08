@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from typing import Any, Dict
 
-PROTECTED_POSITION_ID = "622748453"
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_TRADING_BACKEND,
+    PROTECTED_POSITION_ID,
+    UI_EXE_ENV,
+)
 
 
 def evaluate_order_authorization_gate(
@@ -26,7 +31,7 @@ def evaluate_order_authorization_gate(
         "order_check_passed": bool(order_check_passed),
         "protected_position_skipped": protected_hit,
         "ready_for_order_send": ready_for_order_send,
-        "backend_default": "paper",
+        "backend_default": DEFAULT_TRADING_BACKEND,
         "dispatched": False,
         "excluded_position_id": PROTECTED_POSITION_ID,
     }
@@ -37,22 +42,35 @@ def evaluate_ui_launch_and_capture_gate(
     ui_launch_approved: bool = False,
     screenshot_approved: bool = False,
     running_pid: int | None = None,
-    ui_exe_path: str = r"D:\NiblitAIOS\integrations\freebuff\build-artifacts\phase6-tauri-target\release\niblit-ui.exe",
+    ui_exe_path: str | None = None,
 ) -> Dict[str, Any]:
-    """Evaluate UI launch/screenshot gate state while keeping backend_default='paper' and dispatched=False."""
+    """Evaluate UI launch/screenshot gate state without assuming a host layout.
+
+    The executable path is configuration (``NIBLIT_UI_EXE``), never a baked-in
+    build directory, so every machine gets the same answer. When no path is
+    configured the field is omitted and ``ui_exe_configured`` is False.
+    """
     active_pid = int(running_pid) if running_pid is not None else None
-    return {
+    configured_ui_exe = (
+        str(ui_exe_path).strip()
+        if ui_exe_path is not None
+        else (os.environ.get(UI_EXE_ENV) or "").strip()
+    )
+    gate: Dict[str, Any] = {
         "gate": "ui_launch_and_screenshot_approval",
         "satisfied": bool(ui_launch_approved or screenshot_approved),
         "ui_launch_approved": bool(ui_launch_approved),
         "screenshot_approved": bool(screenshot_approved),
         "already_running": active_pid is not None,
         "running_pid": active_pid,
-        "ui_exe_path": ui_exe_path,
-        "backend_default": "paper",
-        "dispatched": False,
-        "excluded_position_id": PROTECTED_POSITION_ID,
+        "ui_exe_configured": bool(configured_ui_exe),
     }
+    if configured_ui_exe:
+        gate["ui_exe_path"] = configured_ui_exe
+    gate["backend_default"] = "paper"
+    gate["dispatched"] = False
+    gate["excluded_position_id"] = PROTECTED_POSITION_ID
+    return gate
 
 
 def build_prerequisite_gate_manifest(
@@ -64,6 +82,7 @@ def build_prerequisite_gate_manifest(
     screenshot_approved: bool = False,
     running_ui_pid: int | None = None,
     order_check_passed: bool = True,
+    ui_exe_path: str | None = None,
 ) -> Dict[str, Any]:
     """Return structured status for all three remaining external and approval-gated prerequisites."""
     order_gate = evaluate_order_authorization_gate(
@@ -74,6 +93,7 @@ def build_prerequisite_gate_manifest(
         ui_launch_approved=ui_launch_approved,
         screenshot_approved=screenshot_approved,
         running_pid=running_ui_pid,
+        ui_exe_path=ui_exe_path,
     )
     gates = {
         "external_token_and_service_restart": {
@@ -95,11 +115,12 @@ def build_prerequisite_gate_manifest(
             "screenshot_approved": ui_gate["screenshot_approved"],
             "already_running": ui_gate["already_running"],
             "running_pid": ui_gate["running_pid"],
-            "ui_exe_path": ui_gate["ui_exe_path"],
+            "ui_exe_configured": ui_gate["ui_exe_configured"],
+            **({"ui_exe_path": ui_gate["ui_exe_path"]} if "ui_exe_path" in ui_gate else {}),
         },
     }
     return {
-        "backend_default": "paper",
+        "backend_default": DEFAULT_TRADING_BACKEND,
         "dispatched": False,
         "excluded_position_id": PROTECTED_POSITION_ID,
         "gates": gates,

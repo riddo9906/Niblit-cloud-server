@@ -5,11 +5,14 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict, List
 
-from app.trading.mt5_governance import gguf_body_floor_bytes, inspect_gguf_header
+from app.trading.mt5_governance import (
+    MAX_STEPS_PER_CALL,
+    gguf_body_floor_bytes,
+    inspect_gguf_header,
+)
 from app.trading.pattern_cognition import (
     DERIVATIVE_PARAMETER_ROLE_COUNT,
     DERIVATIVE_SCHEMA_VERSION,
-    MAX_STEPS_PER_CALL,
 )
 
 PROTECTED_MODEL_SUBDIR = Path("D:/models/onnx/e5-small").resolve()

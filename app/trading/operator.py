@@ -39,12 +39,14 @@ from .authority import (
     STATUS_NOT_EVALUATED,
 )
 from .demo_verification import AccountVerification, MAX_VERIFICATION_AGE_SECONDS
+from .mt5_governance import (  # single governance source
+    DEFAULT_MAX_VOLUME,
+    HARD_MAX_POSITIONS,
+    HARD_MAX_VOLUME,
+)
 
-# Hard ceilings the operator may tighten but never exceed.
-HARD_MAX_VOLUME = 0.10
-HARD_MAX_POSITIONS = 5
+# Ceilings the operator may tighten but never exceed.
 HARD_MAX_EXPOSURE = 1.0
-DEFAULT_MAX_VOLUME = 0.01
 
 REASON_ALLOWED = "operator_controls_satisfied"
 REASON_DISABLED = "execution_disabled_by_default"

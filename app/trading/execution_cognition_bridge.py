@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict
 
 from app.trading.core_cloud_inference_bridge import build_governed_core_inference_payload
-from app.trading.mt5_account_view import PROTECTED_POSITION_ID
+from app.trading.mt5_governance import PROTECTED_POSITION_ID  # single governance source
 
 
 def build_advisory_execution_plan(

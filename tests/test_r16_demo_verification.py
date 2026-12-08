@@ -220,6 +220,61 @@ def test_profile_diagnostics_accept_a_complete_demo_profile(monkeypatch, tmp_pat
     assert "ddddd" not in json.dumps(status)
 
 
+def test_profile_diagnostics_are_host_independent(monkeypatch, tmp_path):
+    """The same demo configuration under two directories reports identically."""
+    account = {
+        "environment": "demo",
+        "broker": "Exness",
+        "server": "Exness-Demo",
+        "login": "12345678",
+        "identity": "exness:demo:12345678",
+    }
+
+    def write_profile(directory, login="12345678"):
+        directory.mkdir()
+        token_file = directory / "token"
+        token_file.write_text("d" * 64, encoding="ascii")
+        key_file = directory / "key"
+        key_file.write_text("not-a-real-key", encoding="ascii")
+        target = directory / "exness-demo.json"
+        target.write_text(
+            json.dumps(
+                {
+                    "schema_version": "exness-demo/1",
+                    "endpoint": "http://127.0.0.1:8722",
+                    "token_file": str(token_file),
+                    "gateway_id": "e" * 64,
+                    "account": dict(account, login=login),
+                    "ssh_peer": {
+                        "host": "vps.example.invalid",
+                        "user": "demo",
+                        "key_file": str(key_file),
+                        "known_hosts_file": str(key_file),
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        return target
+
+    monkeypatch.delenv("NIBLIT_MT5_DEMO_PROFILE", raising=False)
+    first_target = write_profile(tmp_path / "a")
+    monkeypatch.setenv(dv.DEMO_PROFILE_ENV, str(first_target))
+    first = dv.profile_status()
+
+    second_target = write_profile(tmp_path / "b")
+    monkeypatch.setenv(dv.DEMO_PROFILE_ENV, str(second_target))
+    second = dv.profile_status()
+
+    assert "profile_path" not in first
+    assert str(tmp_path) not in json.dumps(first)
+    assert len(first["profile_digest"]) == 64
+    assert first["profile_digest"] == second["profile_digest"]
+
+    monkeypatch.setenv(dv.DEMO_PROFILE_ENV, str(write_profile(tmp_path / "c", login="87654321")))
+    assert dv.profile_status()["profile_digest"] != first["profile_digest"]
+
+
 def test_profile_diagnostics_refuse_a_live_account(monkeypatch, tmp_path):
     profile = {
         "schema_version": "exness-demo/1",

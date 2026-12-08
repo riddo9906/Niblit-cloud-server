@@ -40,17 +40,19 @@ from .pretrade_risk import (
     get_pretrade_risk_engine,
 )
 
+from .mt5_governance import (  # single governance source
+    HARD_MAX_POSITIONS,
+    HARD_MAX_VOLUME,
+)
+
 router = APIRouter(
     prefix="/trading/sim",
     tags=["simulation"],
     dependencies=[Depends(require_trading_auth)],
 )
 
-MAX_VOLUME = 0.10
-MAX_POSITIONS = 5
 # Permits live for PERMIT_TTL_SECONDS (30 s). This is the documented TTL and the
 # only one the simulation surface configures; it is not a session length.
-PERMIT_LIFETIME_SECONDS = PERMIT_TTL_SECONDS
 
 # Costs are only ever taken from an explicitly labelled operator schedule. With
 # no schedule the cost record stays incomplete and names the missing inputs; it
@@ -101,10 +103,10 @@ class PretradeBody(BaseModel):
     model_config = {"extra": "forbid"}
     symbol: str = Field(min_length=3, max_length=24)
     side: Literal["long", "short"]
-    volume: float = Field(gt=0, le=MAX_VOLUME, allow_inf_nan=False)
+    volume: float = Field(gt=0, le=HARD_MAX_VOLUME, allow_inf_nan=False)
     stop_loss: float = Field(gt=0, allow_inf_nan=False)
     quote_to_account_rate: float | None = Field(default=None, gt=0, allow_inf_nan=False)
-    max_positions: int = Field(default=1, ge=1, le=MAX_POSITIONS)
+    max_positions: int = Field(default=1, ge=1, le=HARD_MAX_POSITIONS)
     max_spread_points: float = Field(default=20.0, gt=0, le=200)
 
 
@@ -114,7 +116,7 @@ class OrderBody(BaseModel):
     idempotency_key: str = Field(min_length=8, max_length=120)
     symbol: str = Field(min_length=3, max_length=24)
     side: Literal["long", "short"]
-    volume: float = Field(gt=0, le=MAX_VOLUME, allow_inf_nan=False)
+    volume: float = Field(gt=0, le=HARD_MAX_VOLUME, allow_inf_nan=False)
     stop_loss: float = Field(gt=0, allow_inf_nan=False)
     take_profit: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     note: str = Field(default="", max_length=200)
@@ -129,7 +131,7 @@ class CycleBody(BaseModel):
     model_config = {"extra": "forbid"}
     symbol: str = Field(default="EURUSDm", min_length=3, max_length=24)
     side: Literal["long", "short"] = "long"
-    volume: float = Field(default=0.02, gt=0, le=MAX_VOLUME, allow_inf_nan=False)
+    volume: float = Field(default=0.02, gt=0, le=HARD_MAX_VOLUME, allow_inf_nan=False)
     stop_loss: float = Field(gt=0, allow_inf_nan=False)
     take_profit: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     entry_bid: float = Field(gt=0, allow_inf_nan=False)
@@ -184,11 +186,11 @@ def _pretrade_body(body: PretradeBody, *, bid: float, ask: float,
         max_quote_age_seconds=30.0,
         conversions=conversions,
         limits=RiskLimits(
-            max_volume=MAX_VOLUME,
-            max_instrument_volume=MAX_VOLUME,
+            max_volume=HARD_MAX_VOLUME,
+            max_instrument_volume=HARD_MAX_VOLUME,
             max_positions=body.max_positions,
             max_spread_points=body.max_spread_points,
-            permit_ttl_seconds=PERMIT_LIFETIME_SECONDS,
+            permit_ttl_seconds=PERMIT_TTL_SECONDS,
             require_complete_costs=(os.getenv(REQUIRE_COMPLETE_COSTS_ENV) or "").strip() == "1",
         ),
         costs=simulation_costs(),

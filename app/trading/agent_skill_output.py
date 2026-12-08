@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from app.trading.mt5_account_view import PROTECTED_POSITION_ID
+from app.trading.mt5_governance import PROTECTED_POSITION_ID  # single governance source
 
 
 def build_agent_skill_task_output(

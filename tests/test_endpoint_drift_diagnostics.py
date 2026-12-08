@@ -69,7 +69,6 @@ def test_readiness_exposes_endpoint_diagnosis_and_keeps_paper_defaults():
         external_endpoint_url="https://impact-seq-clinton-debian.trycloudflare.com/mcp",
         external_dns_resolved=True,
         external_http_status=401,
-        mt5_installed=False,
     )
     gate = result["gates"]["external_token_and_restart"]
     assert gate["external_diagnosis"]["category"] == "expected_oauth_challenge"

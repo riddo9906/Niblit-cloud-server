@@ -44,6 +44,7 @@ LARGE_CODER_MODEL_ID = "qwen2.5-coder-14b"
 SUMMARIZER_MODEL_ID = "llama3.2-1b"
 CONTEXT_MODEL_ID = "qwen2.5-0.5b"
 QWEN25_7B_MODEL_ID = "qwen2.5-7b"
+QWEN3_8B_MODEL_ID = "qwen3-8b"
 QWEN3_4B_MODEL_ID = "qwen3-4b"
 QWEN3_1_7B_MODEL_ID = "qwen3-1.7b"
 GEMMA3_4B_MODEL_ID = "gemma3-4b-it"
@@ -57,6 +58,7 @@ DEFAULT_RUNTIME_CONTEXT = {
     SUMMARIZER_MODEL_ID: 8192,
     CONTEXT_MODEL_ID: 4096,
     QWEN25_7B_MODEL_ID: 8192,
+    QWEN3_8B_MODEL_ID: 8192,
     QWEN3_4B_MODEL_ID: 8192,
     QWEN3_1_7B_MODEL_ID: 8192,
     GEMMA3_4B_MODEL_ID: 8192,
@@ -98,6 +100,14 @@ DEFAULT_RUNTIME_OPTIONS: dict[str, dict[str, Any]] = {
         "n_ubatch": 128,
         "use_mmap": True,
     },
+    QWEN3_8B_MODEL_ID: {
+        "gpu_backend": "vulkan",
+        "n_gpu_layers": -1,
+        "n_threads": 6,
+        "n_batch": 128,
+        "n_ubatch": 128,
+        "use_mmap": True,
+    },
     QWEN3_4B_MODEL_ID: {
         "gpu_backend": "vulkan",
         "n_gpu_layers": -1,
@@ -131,6 +141,7 @@ _MATCHERS: list[tuple[str, tuple[str, ...]]] = [
     (LARGE_CODER_MODEL_ID, ("qwen2.5-coder", "14b")),
     (PRIMARY_MODEL_ID, ("qwen2.5-coder", "3b")),
     (QWEN25_7B_MODEL_ID, ("qwen2.5-7b",)),
+    (QWEN3_8B_MODEL_ID, ("qwen3-8b",)),
     (QWEN3_1_7B_MODEL_ID, ("qwen3-1.7b",)),
     (QWEN3_4B_MODEL_ID, ("qwen3-4b",)),
     (GEMMA3_4B_MODEL_ID, ("gemma-3-4b",)),
@@ -197,6 +208,7 @@ RECOMMENDED_ROLE = {
     PRIMARY_MODEL_ID: "primary",
     LARGE_CODER_MODEL_ID: "large-coding-assistant",
     QWEN25_7B_MODEL_ID: "mid-coding-assistant",
+    QWEN3_8B_MODEL_ID: "large-reasoning",
     QWEN3_4B_MODEL_ID: "general-reasoning",
     QWEN3_1_7B_MODEL_ID: "light-reasoning",
     GEMMA3_4B_MODEL_ID: "instruction-multilingual",
@@ -282,6 +294,19 @@ def _derive_metadata(filename: str) -> dict[str, str]:
     return {"family": family, "parameter_size": parameter_size, "quantization": quantization}
 
 
+def discover_mmproj_artifacts(directory: str | None = None) -> list[str]:
+    """Return paths to multimodal projector (*.gguf with 'mmproj') files in *directory*."""
+    directory = directory or gguf_model_dir()
+    if not directory or not os.path.isdir(directory):
+        return []
+    found: list[str] = []
+    for filename in sorted(os.listdir(directory)):
+        lowered = filename.lower()
+        if lowered.endswith(".gguf") and "mmproj" in lowered:
+            found.append(os.path.join(directory, filename))
+    return found
+
+
 def discover_local_models(directory: str | None = None) -> dict[str, LocalModelSpec]:
     """Enumerate ONLY the authoritative GGUF directory and identify models.
 
@@ -294,6 +319,7 @@ def discover_local_models(directory: str | None = None) -> dict[str, LocalModelS
         logger.warning("Local GGUF directory not found: %s", directory)
         return specs
 
+    mmproj_paths = discover_mmproj_artifacts(directory)
     required_ids = {cid for cid, _ in _MATCHERS}
     for filename in sorted(os.listdir(directory)):
         if not filename.lower().endswith(".gguf"):
@@ -328,7 +354,15 @@ def discover_local_models(directory: str | None = None) -> dict[str, LocalModelS
             recommended_role=RECOMMENDED_ROLE.get(canonical_id, "general"),
             # File present; executability is proven on first actual load.
             available=True,
-            capabilities={"chat": True, "streaming": True},
+            capabilities={
+                "chat": True,
+                "streaming": True,
+                **(
+                    {"vision": True, "mmproj_path": mmproj_paths[0]}
+                    if canonical_id == GEMMA3_4B_MODEL_ID and mmproj_paths
+                    else {}
+                ),
+            },
         )
     logger.info(
         "Local GGUF discovery in %s: %d/%d required model(s) found (%s)",

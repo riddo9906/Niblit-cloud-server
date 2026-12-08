@@ -36,6 +36,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Sequence
 
 from .instrument_spec import InstrumentSpec, InstrumentSpecError
+from .mt5_governance import LONG_SIDES, SHORT_SIDES  # single governance source
 
 SCHEMA = "niblit.pretrade-risk/1"
 ENGINE_VERSION = "pretrade-risk/1.0.0"
@@ -71,8 +72,6 @@ REASON_RISK_BUDGET = "risk_budget_exceeded"
 REASON_COST_UNAVAILABLE = "cost_input_unavailable"
 REASON_ENGINE_ERROR = "pretrade_engine_error"
 
-LONG_SIDES = frozenset({"long", "buy"})
-SHORT_SIDES = frozenset({"short", "sell"})
 _EPS = 1e-9
 
 

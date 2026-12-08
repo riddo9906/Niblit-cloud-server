@@ -1,0 +1,181 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from app.trading import mt5_dispatch as md
+
+
+class FakeMT5:
+    def __init__(self, *, retcode: int = 10009, trade_mode: int = 4):
+        self.retcode = retcode
+        self.trade_mode = trade_mode
+        self.sent: list[dict] = []
+        self.selected: list[str] = []
+
+    def symbol_info(self, symbol):
+        if symbol != "ETHUSDm":
+            return None
+        return SimpleNamespace(
+            visible=True,
+            trade_mode=self.trade_mode,
+            volume_step=0.01,
+            volume_min=0.01,
+            volume_max=50.0,
+            point=0.01,
+            digits=2,
+            trade_stops_level=0,
+            filling_mode=1,
+        )
+
+    def symbol_select(self, symbol, enable):
+        self.selected.append(symbol)
+        return True
+
+    def symbol_info_tick(self, symbol):
+        return SimpleNamespace(ask=2500.10, bid=2500.00)
+
+    def positions_get(self):
+        return []
+
+    def order_check(self, request):
+        return SimpleNamespace(retcode=0)
+
+    def order_send(self, request):
+        self.sent.append(dict(request))
+        return SimpleNamespace(
+            retcode=self.retcode,
+            order=11,
+            deal=12,
+            volume=request["volume"],
+            price=request["price"],
+            comment="ok" if self.retcode in md.ALLOWED_RETCODES else "rejected",
+        )
+
+
+def base_request(**overrides):
+    request = {
+        "symbol": "ETHUSDm",
+        "side": "buy",
+        "volume": 0.02,
+        "stop_loss": 2490.00,
+        "take_profit": 2520.00,
+        "deviation": 20,
+    }
+    request.update(overrides)
+    return request
+
+
+def test_builds_a_broker_request_from_terminal_state():
+    built = md.build_order_request(FakeMT5(), base_request())
+    assert built["symbol"] == "ETHUSDm"
+    assert built["volume"] == 0.02
+    assert built["type"] == md.ORDER_TYPE_BUY
+    assert built["price"] == 2500.10
+    assert built["deviation"] == 20
+    assert built["type_filling"] == 1
+    assert built["comment"] == "niblit-governed"
+
+
+def test_protected_ticket_is_refused_before_the_terminal():
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.build_order_request(FakeMT5(), base_request(position_id="622748453"))
+    assert exc.value.code == "protected_position"
+
+
+def test_unknown_symbol_is_refused():
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.build_order_request(FakeMT5(), base_request(symbol="UNKNOWN"))
+    assert exc.value.code == "symbol_unknown"
+
+
+def test_volume_must_be_on_the_broker_step():
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.build_order_request(FakeMT5(), base_request(volume=0.023))
+    assert exc.value.code == "volume_not_on_step"
+
+
+def test_stop_must_be_on_the_losing_side():
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.build_order_request(FakeMT5(), base_request(stop_loss=2600.0))
+    assert exc.value.code == "stop_loss_wrong_side"
+
+
+def test_stop_must_clear_the_spread():
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.build_order_request(FakeMT5(), base_request(stop_loss=2500.08))
+    assert exc.value.code == "stop_loss_too_close"
+
+
+def test_deviation_is_bounded():
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.build_order_request(FakeMT5(), base_request(deviation=10000))
+    assert exc.value.code == "deviation_out_of_range"
+
+
+def test_non_full_trade_mode_is_refused():
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.build_order_request(FakeMT5(trade_mode=0), base_request())
+    assert exc.value.code == "symbol_not_fully_tradable"
+
+
+def test_precheck_validates_without_sending():
+    fake = FakeMT5()
+    assert md.precheck(fake, base_request()) is True
+    assert fake.sent == []
+
+
+def test_dispatch_without_core_authority_is_refused_before_broker_call():
+    fake = FakeMT5()
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.dispatch(fake, base_request())
+    assert exc.value.code == "core_approval_required"
+    assert fake.sent == []
+
+
+def test_dispatch_reports_a_refused_retcode():
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.dispatch(FakeMT5(retcode=10016), base_request(),
+                    core_approval_id="core-approved", core_lease_id="core-lease",
+                    trace_id="trace-1")
+    assert exc.value.code == "order_send_refused:10016"
+
+
+def test_dispatch_returns_a_sanitized_result_for_an_allowed_retcode():
+    result = md.dispatch(FakeMT5(retcode=10009), base_request(),
+                         core_approval_id="core-approved", core_lease_id="core-lease",
+                         trace_id="trace-1")
+    assert result["ok"] is True
+    assert result["retcode"] == 10009
+    assert result["order"] == 11
+    assert result["trace_id"] == "trace-1"
+    assert result["core_approval_id"] == "core-approved"
+    assert result["core_lease_id"] == "core-lease"
+
+
+def test_operator_volume_cap_is_enforced():
+    fake = FakeMT5()
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.precheck(fake, base_request(volume=0.11))
+    assert exc.value.code == "operator_cap_max_volume"
+    assert "max_volume=0.10" in exc.value.detail
+    assert fake.sent == []
+
+
+def test_operator_position_cap_uses_live_broker_state():
+    fake = FakeMT5()
+    fake.positions_get = lambda: [object()]
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.precheck(fake, base_request())
+    assert exc.value.code == "operator_cap_max_positions"
+    assert "max_positions=1" in exc.value.detail
+
+
+def test_unreadable_broker_position_state_fails_closed():
+    fake = FakeMT5()
+    fake.positions_get = lambda: None
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.precheck(fake, base_request())
+    assert exc.value.code == "operator_cap_max_positions_unverifiable"
+    assert "max_positions=1" in exc.value.detail

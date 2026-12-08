@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List
 
 from app.trading.execution_cognition_bridge import build_advisory_execution_plan
-from app.trading.mt5_account_view import PROTECTED_POSITION_ID
+from app.trading.mt5_governance import PROTECTED_POSITION_ID  # single governance source
 
 
 def sanitize_mt5_positions(positions: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:

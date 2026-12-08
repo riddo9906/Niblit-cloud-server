@@ -10,7 +10,10 @@ from app.trading.mt5_official_order_control import (
     gated_order_check_and_send,
 )
 
-PROTECTED_POSITION_ID = "622748453"
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_TRADING_BACKEND,
+    PROTECTED_POSITION_ID,
+)
 
 
 def run_guarded_live_test_preflight(
@@ -56,6 +59,6 @@ def run_guarded_live_test_preflight(
         "recommended_lot": sized_lot,
         "non_protected_tickets": tickets,
         "excluded_position_id": PROTECTED_POSITION_ID,
-        "default_backend_mode": "paper",
+        "default_backend_mode": DEFAULT_TRADING_BACKEND,
         "preflight_and_gate": execution_result,
     }

@@ -7,15 +7,19 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from app.trading.adaptive_gguf_engine import build_bidirectional_cognition_cycle
 from app.trading.execution_cognition_bridge import build_advisory_execution_plan
-from app.trading.governed_workflows import (
-    PROTECTED_POSITION_ID,
-    get_governed_workflow_engine,
-)
+from app.trading.governed_workflows import get_governed_workflow_engine
 from app.trading.mt5_official_order_control import (
     build_mt5_market_request,
     validate_symbol_volume_and_margin,
 )
-from app.trading.pattern_cognition import MAX_STEPS_PER_CALL, analyze_ohlcv_patterns
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_TRADING_BACKEND,
+    MAX_STEPS_PER_CALL,
+    NIBLIT_CLOUD_PORT,
+    OLLAMA_PORT,
+    PROTECTED_POSITION_ID,
+)
+from app.trading.pattern_cognition import analyze_ohlcv_patterns
 from app.trading.session_3h_adaptive_controller import (
     ThreeHourSessionState,
     evaluate_session_cycle,
@@ -198,7 +202,7 @@ def run_intraday_cognition_and_execution_cycle(
     mt5_preflight: Optional[Dict[str, Any]] = None
     dispatch_result: Dict[str, Any] = {
         "dispatched": False,
-        "backend_default": "paper",
+        "backend_default": DEFAULT_TRADING_BACKEND,
         "excluded_position_id": PROTECTED_POSITION_ID,
         "reason": "advisory_or_no_actionable_signal",
     }
@@ -212,26 +216,14 @@ def run_intraday_cognition_and_execution_cycle(
                 volume=session_state.lot_size,
             )
             if safe_backend in {"demo", "live"} and approval_id and mt5_preflight.get("ok"):
-                req = build_mt5_market_request(
-                    mt5_module,
-                    symbol=symbol,
-                    side=consensus_side.lower(),
-                    volume=session_state.lot_size,
-                )
-                engine = get_governed_workflow_engine()
-                dispatch_result = engine.execute_order_dispatch(
-                    actor=actor,
-                    environment=safe_backend,
-                    approval_id=approval_id,
-                    order_request=req,
-                    precheck_fn=lambda r: int(getattr(mt5_module.order_check(r), "retcode", -1)) == 0,
-                    dispatch_fn=lambda r: (
-                        mt5_module.order_send(r)._asdict()
-                        if hasattr(mt5_module.order_send(r), "_asdict")
-                        else {"raw": str(mt5_module.order_send(r))}
-                    ),
-                    reconcile_fn=lambda cid: {"executed": False, "status": "reconciled", "correlation_id": cid},
-                )
+                # This cognition path is advisory only. Broker submission is
+                # deliberately centralized in /trading/governed/dispatch, where
+                # Core consumption and the durable Core lease are mandatory.
+                dispatch_result = {
+                    "dispatched": False,
+                    "reason": "core_executor_route_required",
+                    "authority": "niblit-core-only",
+                }
             elif not mt5_preflight.get("ok"):
                 dispatch_result["reason"] = str(mt5_preflight.get("reason", "preflight_failed"))
 
@@ -251,75 +243,129 @@ def run_intraday_cognition_and_execution_cycle(
 
 def query_local_gguf_team_advisor(
     context: Dict[str, Any],
-    endpoint_url: str = "http://127.0.0.1:8791/v1/chat/completions",
-    model_name: str = "Qwen3-8B-Q4_K_M.gguf",
-    timeout_seconds: float = 2.5,
+    endpoint_url: str = f"http://127.0.0.1:{NIBLIT_CLOUD_PORT}/v1/chat/completions",
+    model_name: Optional[str] = None,
+    timeout_seconds: Optional[float] = None,
+    fallback_endpoint_url: str = f"http://127.0.0.1:{OLLAMA_PORT}/v1/chat/completions",
+    fallback_model_name: str = "qwen3:8b",
+    fallback_timeout_seconds: Optional[float] = None,
 ) -> Dict[str, Any]:
-    """Query local GGUF OpenAI-compatible server for advisory consensus with deterministic fallback."""
+    """Query local GGUF OpenAI-compatible server for advisory consensus with deterministic fallback.
+
+    Model defaults to ``qwen2.5-coder-3b`` (the model served by 8791).  Timeouts
+    are read from ``NIBLIT_INTRADAY_ADVISOR_TIMEOUT_SECONDS`` and
+    ``NIBLIT_INTRADAY_ADVISOR_FALLBACK_TIMEOUT_SECONDS`` when not explicitly
+    provided, so a slow model cannot hold up trading.
+    """
+    import os
     import json
     from urllib.request import Request, urlopen
+    from urllib.error import HTTPError
+
+    # Resolve timeout overrides from environment when not explicitly provided.
+    if timeout_seconds is None:
+        try:
+            timeout_seconds = float(
+                os.environ.get(
+                    "NIBLIT_INTRADAY_ADVISOR_TIMEOUT_SECONDS",
+                    "10",
+                )
+            )
+        except (TypeError, ValueError):
+            timeout_seconds = 10.0
+    if fallback_timeout_seconds is None:
+        try:
+            fallback_timeout_seconds = float(
+                os.environ.get(
+                    "NIBLIT_INTRADAY_ADVISOR_FALLBACK_TIMEOUT_SECONDS",
+                    "20",
+                )
+            )
+        except (TypeError, ValueError):
+            fallback_timeout_seconds = 20.0
+
+    primary_model = model_name or os.environ.get("NIBLIT_INTRADAY_ADVISOR_MODEL") or "qwen2.5-coder-3b"
 
     consensus = str(context.get("consensus", "HOLD"))
-    payload = {
-        "model": model_name,
-        "temperature": 0.1,
-        "max_tokens": 120,
-        "messages": [
-            {
-                "role": "system",
-                "content": "You are an advisory trading cognition module. Reply with JSON: {\"verdict\": \"BUY|SELL|HOLD\", \"rationale\": \"short\"}.",
-            },
-            {
-                "role": "user",
-                "content": json.dumps(
-                    {
-                        "symbol": context.get("symbol"),
-                        "consensus": consensus,
-                        "signals": [
-                            {
-                                "tf": s.get("timeframe"),
-                                "side": s.get("proposed_side"),
-                                "conf": s.get("confidence"),
-                                "regime": s.get("regime"),
-                            }
-                            for s in (context.get("signals") or [])
-                        ],
-                    }
-                ),
-            },
-        ],
+
+    def _build_payload(model: str) -> Dict[str, Any]:
+        return {
+            "model": model,
+            "temperature": 0.1,
+            "max_tokens": 120,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are an advisory trading cognition module. Reply with JSON: {\"verdict\": \"BUY|SELL|HOLD\", \"rationale\": \"short\"}.",
+                },
+                {
+                    "role": "user",
+                    "content": json.dumps(
+                        {
+                            "symbol": context.get("symbol"),
+                            "consensus": consensus,
+                            "signals": [
+                                {
+                                    "tf": s.get("timeframe"),
+                                    "side": s.get("proposed_side"),
+                                    "conf": s.get("confidence"),
+                                    "regime": s.get("regime"),
+                                }
+                                for s in (context.get("signals") or [])
+                            ],
+                        }
+                    ),
+                },
+            ],
+        }
+
+    attempts = (
+        ("live_gguf_http", endpoint_url, primary_model, timeout_seconds),
+        ("live_ollama_http", fallback_endpoint_url, fallback_model_name, fallback_timeout_seconds),
+    )
+    fallback_chain: List[Dict[str, Any]] = []
+    for source, url, model, timeout in attempts:
+        try:
+            payload = _build_payload(model)
+            req = Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(req, timeout=timeout) as resp:
+                raw = json.loads(resp.read(65536).decode("utf-8"))
+            content = (
+                raw.get("choices", [{}])[0]
+                .get("message", {})
+                .get("content", "")
+                .strip()
+            )
+            parsed = json.loads(content) if content.startswith("{") else {}
+            verdict = str(parsed.get("verdict", consensus)).upper()
+            if verdict not in {"BUY", "SELL", "HOLD"}:
+                verdict = consensus
+            return {
+                "source": source,
+                "model": model,
+                "verdict": verdict,
+                "rationale": str(parsed.get("rationale", "live_gguf_advisory"))[:160],
+                "advisory_only": True,
+                "fallback_chain": fallback_chain,
+            }
+        except Exception as exc:
+            fallback_chain.append({
+                "source": source,
+                "error_type": type(exc).__name__,
+            })
+            continue
+
+    # Deterministic fallback
+    return {
+        "source": "deterministic_gguf_fallback",
+        "model": primary_model,
+        "verdict": consensus,
+        "fallback_reason": fallback_chain[-1]["error_type"] if fallback_chain else "unknown",
+        "advisory_only": True,
+        "fallback_chain": fallback_chain,
     }
-    try:
-        req = Request(
-            endpoint_url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urlopen(req, timeout=timeout_seconds) as resp:
-            raw = json.loads(resp.read(65536).decode("utf-8"))
-        content = (
-            raw.get("choices", [{}])[0]
-            .get("message", {})
-            .get("content", "")
-            .strip()
-        )
-        parsed = json.loads(content) if content.startswith("{") else {}
-        verdict = str(parsed.get("verdict", consensus)).upper()
-        if verdict not in {"BUY", "SELL", "HOLD"}:
-            verdict = consensus
-        return {
-            "source": "live_gguf_http",
-            "model": model_name,
-            "verdict": verdict,
-            "rationale": str(parsed.get("rationale", "live_gguf_advisory"))[:160],
-            "advisory_only": True,
-        }
-    except Exception as exc:
-        return {
-            "source": "deterministic_gguf_fallback",
-            "model": model_name,
-            "verdict": consensus,
-            "fallback_reason": type(exc).__name__,
-            "advisory_only": True,
-        }

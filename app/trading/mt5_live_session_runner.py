@@ -14,7 +14,7 @@ from app.trading.session_3h_adaptive_controller import (
     can_open_session_trade,
 )
 
-PROTECTED_POSITION_ID = "622748453"
+from app.trading.mt5_governance import PROTECTED_POSITION_ID  # single governance source
 
 
 def probe_sanitized_mt5_terminal(mt5_module: Any) -> Dict[str, Any]:
@@ -62,6 +62,9 @@ def run_guarded_session_order_cycle(
     tp_points: int = 180,
     core_approved: bool = False,
     execute_live_send: bool = False,
+    core_approval_id: str | None = None,
+    core_lease_id: str | None = None,
+    trace_id: str | None = None,
 ) -> Dict[str, Any]:
     """Evaluate 3h session caps, run mt5.order_check(), and gate order_send() on Core approval."""
     gate = can_open_session_trade(session_state, symbol, core_approved=core_approved)
@@ -81,4 +84,7 @@ def run_guarded_session_order_cycle(
         request=req,
         core_approved=bool(core_approved),
         execute_send=bool(execute_live_send),
+        core_approval_id=core_approval_id,
+        core_lease_id=core_lease_id,
+        trace_id=trace_id,
     )

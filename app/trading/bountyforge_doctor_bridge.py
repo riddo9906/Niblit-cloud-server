@@ -7,6 +7,8 @@ import shutil
 import subprocess
 from typing import Any, Dict, List
 
+from app.trading.mt5_governance import DEFAULT_TRADING_BACKEND
+
 
 def build_bountyforge_doctor_command(
     bfg_script: str = r"D:\BountyForge\bountyforge-0.2.0-windows\bin\bfg.js",
@@ -37,7 +39,7 @@ def run_bountyforge_doctor_readonly(timeout_sec: int = 15) -> Dict[str, Any]:
         **dict(os.environ),
         "BOUNTYFORGE_ALLOW_WORKFLOW_MUTATIONS": "0",
         "MODELS_DIR": r"D:\models",
-        "NIBLIT_TRADING_BACKEND": "paper",
+        "NIBLIT_TRADING_BACKEND": DEFAULT_TRADING_BACKEND,
     }
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_sec, env=env)
     return summarize_doctor_probe(proc.returncode, proc.stdout, proc.stderr)

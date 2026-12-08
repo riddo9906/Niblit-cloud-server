@@ -131,6 +131,9 @@ operator bearer token. There is no default token.
 |---|---|---|
 | `NIBLIT_TRADING_API_TOKEN` | unset | Bearer token (>= 32 chars) for `/trading/*`. Unset or too short -> every trading route returns 503. |
 | `NIBLIT_GGUF_VALIDATION_TIMEOUT_SECONDS` | `20` | Bounded timeout for GGUF trade validation; a timeout is a rejection. |
+| `NIBLIT_INTRADAY_ADVISOR_MODEL` | `qwen2.5-coder-3b` | Served model ID for the intraday GGUF advisor (must match 8791's model list). |
+| `NIBLIT_INTRADAY_ADVISOR_TIMEOUT_SECONDS` | `10` | Primary endpoint timeout for the intraday advisor; a slow model cannot hold up trading. |
+| `NIBLIT_INTRADAY_ADVISOR_FALLBACK_TIMEOUT_SECONDS` | `20` | Ollama fallback endpoint timeout for the intraday advisor. |
 
 Send `Authorization: Bearer <token>`. A missing or invalid token returns 401
 before any handler runs, so no intent, ticket or execution state is consumed.

@@ -18,7 +18,10 @@ from typing import Any
 
 from app.local_models import (
     CONTEXT_MODEL_ID,
+    GEMMA3_4B_MODEL_ID,
+    LARGE_CODER_MODEL_ID,
     PRIMARY_MODEL_ID,
+    QWEN3_4B_MODEL_ID,
     SUMMARIZER_MODEL_ID,
 )
 
@@ -28,6 +31,60 @@ MAX_DELEGATION_DEPTH = 1
 MAX_SUBTASKS_PER_REQUEST = 4
 MAX_DELEGATION_INPUT_CHARS = 24_000
 MAX_DELEGATION_TOKENS = 512
+
+# Role-aware GUFF specialist routing mapped onto the local GGUF roster.
+GUFF_ROLE_ROUTING: dict[str, dict[str, Any]] = {
+    "developer": {
+        "model_id": PRIMARY_MODEL_ID,
+        "fallback_chain": [LARGE_CODER_MODEL_ID, QWEN3_4B_MODEL_ID],
+        "max_tokens": 2048,
+        "temperature": 0.2,
+        "tool_budget": 8,
+    },
+    "reasoner": {
+        "model_id": QWEN3_4B_MODEL_ID,
+        "fallback_chain": [PRIMARY_MODEL_ID, GEMMA3_4B_MODEL_ID],
+        "max_tokens": 1536,
+        "temperature": 0.15,
+        "tool_budget": 4,
+    },
+    "analyst": {
+        "model_id": QWEN3_4B_MODEL_ID,
+        "fallback_chain": [SUMMARIZER_MODEL_ID, PRIMARY_MODEL_ID],
+        "max_tokens": 1536,
+        "temperature": 0.2,
+        "tool_budget": 6,
+    },
+    "planner": {
+        "model_id": PRIMARY_MODEL_ID,
+        "fallback_chain": [QWEN3_4B_MODEL_ID, SUMMARIZER_MODEL_ID],
+        "max_tokens": 1024,
+        "temperature": 0.2,
+        "tool_budget": 4,
+    },
+    "vision": {
+        "model_id": GEMMA3_4B_MODEL_ID,
+        "fallback_chain": [QWEN3_4B_MODEL_ID, PRIMARY_MODEL_ID],
+        "max_tokens": 1024,
+        "temperature": 0.2,
+        "tool_budget": 2,
+        "requires_mmproj": True,
+    },
+    "reviewer": {
+        "model_id": QWEN3_4B_MODEL_ID,
+        "fallback_chain": [PRIMARY_MODEL_ID, LARGE_CODER_MODEL_ID],
+        "max_tokens": 1536,
+        "temperature": 0.1,
+        "tool_budget": 6,
+    },
+    "council": {
+        "model_id": QWEN3_4B_MODEL_ID,
+        "fallback_chain": [PRIMARY_MODEL_ID, GEMMA3_4B_MODEL_ID],
+        "max_tokens": 1536,
+        "temperature": 0.15,
+        "tool_budget": 4,
+    },
+}
 
 # Deterministic task-type -> agent model mapping.
 TASK_ROUTING: dict[str, str] = {
@@ -67,6 +124,29 @@ class DelegationResult:
 def route_task(task_type: str) -> str:
     """Deterministically select the agent model for a task type."""
     return TASK_ROUTING.get(str(task_type or "").strip().lower(), PRIMARY_MODEL_ID)
+
+
+def route_guff_role(
+    role: str,
+    available_models: list[str] | None = None,
+) -> dict[str, Any]:
+    """Select the model and budgets for a GUFF specialist role."""
+    key = str(role or "").strip().lower()
+    spec = dict(GUFF_ROLE_ROUTING.get(key, GUFF_ROLE_ROUTING["developer"]))
+    candidates = [spec["model_id"], *spec.get("fallback_chain", [])]
+    selected = spec["model_id"]
+    if available_models is not None:
+        avail_set = set(available_models)
+        selected = next((m for m in candidates if m in avail_set), spec["model_id"])
+    return {
+        "role": key or "developer",
+        "model_id": selected,
+        "fallback_chain": list(spec.get("fallback_chain", [])),
+        "max_tokens": int(spec.get("max_tokens", MAX_DELEGATION_TOKENS)),
+        "temperature": float(spec.get("temperature", 0.2)),
+        "tool_budget": int(spec.get("tool_budget", 4)),
+        "requires_mmproj": bool(spec.get("requires_mmproj", False)),
+    }
 
 
 def check_delegation_allowed(depth: int, subtask_count: int) -> str | None:

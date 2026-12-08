@@ -6,10 +6,16 @@ from typing import Any, Dict
 
 from app.trading.mt5_live_session_runner import probe_sanitized_mt5_terminal
 
-PROTECTED_POSITION_ID = "622748453"
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_TRADING_BACKEND,
+    PROTECTED_POSITION_ID,
+)
 
 
 def evaluate_live_session_readiness(
+    # readiness-terminal-exempt: evaluates a caller-supplied live session for
+    # session gating only. It is not demo-account evidence; eligibility comes
+    # solely from the Core demo profile (profile_status).
     mt5_module: Any,
     external_token_provisioned: bool = False,
     service_restart_approved: bool = False,
@@ -20,7 +26,7 @@ def evaluate_live_session_readiness(
     probe = probe_sanitized_mt5_terminal(mt5_module)
     return {
         "mt5_probe": probe,
-        "backend_default": "paper",
+        "backend_default": DEFAULT_TRADING_BACKEND,
         "dispatched": False,
         "excluded_position_id": PROTECTED_POSITION_ID,
         "gates": {

@@ -7,7 +7,10 @@ from typing import Any, Dict, List
 from app.trading.adaptive_gguf_engine import compute_gguf_body_floor
 from app.trading.agent_skill_output import build_agent_skill_task_output
 
-PROTECTED_POSITION_ID = "622748453"
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_TRADING_BACKEND,
+    PROTECTED_POSITION_ID,
+)
 
 
 def build_cloud_structural_diagnostic_report(
@@ -50,6 +53,6 @@ def build_cloud_structural_diagnostic_report(
             "mutations_allowed": False,
         },
         "skill_output": skill_payload,
-        "trading_backend_default": "paper",
+        "trading_backend_default": DEFAULT_TRADING_BACKEND,
         "excluded_position_id": PROTECTED_POSITION_ID,
     }

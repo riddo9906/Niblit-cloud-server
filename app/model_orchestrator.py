@@ -195,7 +195,18 @@ class ModelOrchestrator:
             "coherence": coherence,
         }
 
-        # Ensure all available models are registered
+        # Ensure all available models are registered and normalize colon/hyphen
+        # variants (e.g. "qwen3:8b" <-> "qwen3-8b") so routing never fails on
+        # tag notation differences.
+        normalized_available: list[str] = []
+        for mid in available:
+            canon = mid.replace(":", "-") if ":" in mid and mid.replace(":", "-") in available else mid
+            if canon not in normalized_available:
+                normalized_available.append(canon)
+        available = normalized_available
+        if ":" in default and default.replace(":", "-") in available:
+            default = default.replace(":", "-")
+
         with self._lock:
             for mid in available:
                 if mid not in self._health:

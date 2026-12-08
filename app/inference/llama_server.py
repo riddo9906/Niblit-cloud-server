@@ -41,13 +41,13 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger(__name__)
-
 from app.inference.model_manifest import (
     ModelManifestError,
     create_model_manifest,
     load_runtime_build_manifest,
 )
+
+logger = logging.getLogger(__name__)
 
 BIN_ENV = "NIBLIT_LLAMA_SERVER_BIN"
 RUNTIME_DIR_ENV = "NIBLIT_LLAMA_RUNTIME_DIR"

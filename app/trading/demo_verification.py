@@ -22,6 +22,7 @@ never read into a report or an API response.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -32,16 +33,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
-CORE_DESK_URL_ENV = "NIBLIT_CORE_DESK_URL"
-CORE_DESK_TOKEN_ENV = "NIBLIT_CORE_DESK_TOKEN"
+from app.trading.mt5_governance import (  # single governance source
+    CORE_DESK_TOKEN_ENV,
+    CORE_DESK_URL_ENV,
+    DEMO_SCHEMA_VERSIONS,
+)
+
 DEMO_PROFILE_ENV = "NIBLIT_EXNESS_DEMO_PROFILE"
 
 # The demo adapters refuse an observation older than 15 seconds. Cloud applies
 # the same ceiling so an operator cannot enable execution on a stale account.
 MAX_OBSERVATION_AGE_SECONDS = 15.0
 MAX_VERIFICATION_AGE_SECONDS = 120.0
-
-DEMO_SCHEMA_VERSIONS = frozenset({"exness-demo/1", "mt5-demo/1"})
 
 
 @dataclass(frozen=True)
@@ -205,17 +208,30 @@ def validate_demo_status(
     )
 
 
+def _profile_digest(material: Mapping[str, Any]) -> str:
+    """Stable digest of a profile's non-secret, host-independent shape.
+
+    Equal demo configuration produces the same digest on any machine: absolute
+    paths, the token file location and SSH key paths are excluded, so the value
+    can appear in a readiness response without revealing host layout.
+    """
+    canonical = json.dumps(material, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def profile_status() -> dict[str, Any]:
     """Report the *existence and shape* of the Core demo profile.
 
     Secrets are not read. Only field presence, schema version, endpoint shape
     and the account's non-secret identity are reported, so an operator can see
-    exactly which configuration step is missing.
+    exactly which configuration step is missing. The configured path itself is
+    never echoed: ``profile_digest`` identifies the configuration without
+    reporting where this host happens to keep the file.
     """
     raw_path = (os.getenv(DEMO_PROFILE_ENV) or os.getenv("NIBLIT_MT5_DEMO_PROFILE") or "").strip()
     status: dict[str, Any] = {
         "configured": bool(raw_path),
-        "profile_path": raw_path,
+        "profile_digest": "",
         "exists": False,
         "schema_version": "",
         "eligible": False,
@@ -317,6 +333,14 @@ def profile_status() -> dict[str, Any]:
     else:
         issues.append("ssh_peer_missing")
 
+    status["profile_digest"] = _profile_digest(
+        {
+            "schema_version": schema,
+            "endpoint": status.get("endpoint", ""),
+            "gateway_id": gateway,
+            "account": status["account"],
+        }
+    )
     status["eligible"] = not issues
     return status
 

@@ -48,6 +48,9 @@ from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 from .instrument_spec import InstrumentSpec, InstrumentSpecError
+from .mt5_governance import (  # single operator-cap source of truth
+    HARD_MAX_POSITIONS, HARD_MAX_VOLUME, LONG_SIDES, SHORT_SIDES,
+)
 
 SIZING_SCHEMA = "niblit.fx-sizing/1"
 ENGINE_VERSION = "fx-sizing/1.0.0"
@@ -92,9 +95,6 @@ REASON_HEDGING_FORBIDDEN = "hedging_not_permitted"
 REASON_ENGINE_ERROR = "sizing_engine_error"
 
 _EPS = 1e-9
-
-LONG_SIDES = frozenset({"long", "buy"})
-SHORT_SIDES = frozenset({"short", "sell"})
 
 
 class _Reject(Exception):
@@ -280,8 +280,8 @@ class SizingLimits:
 
     max_risk_percent: float = 0.005
     max_risk_amount: float = 25.0
-    max_volume: float = 0.10
-    max_positions: int = 1
+    max_volume: float = HARD_MAX_VOLUME
+    max_positions: int = HARD_MAX_POSITIONS
     max_aggregate_open_risk_percent: float = 0.02
     max_exposure_fraction: float = 0.25
     max_margin_fraction: float = 0.10

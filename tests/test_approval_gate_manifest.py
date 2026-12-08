@@ -9,7 +9,8 @@ from app.trading.approval_gate_manifest import (
 )
 
 
-def test_default_gate_manifest_locks_all_three_gates() -> None:
+def test_default_gate_manifest_locks_all_three_gates(monkeypatch) -> None:
+    monkeypatch.delenv("NIBLIT_UI_EXE", raising=False)
     manifest = build_prerequisite_gate_manifest()
     assert manifest["backend_default"] == "paper"
     assert manifest["dispatched"] is False
@@ -29,7 +30,26 @@ def test_default_gate_manifest_locks_all_three_gates() -> None:
 
     ui_gate = manifest["gates"]["ui_launch_and_screenshot_approval"]
     assert ui_gate["satisfied"] is False
-    assert ui_gate["ui_exe_path"].endswith("niblit-ui.exe")
+    assert ui_gate["ui_exe_configured"] is False
+    assert "ui_exe_path" not in ui_gate
+
+
+def test_ui_gate_reads_the_executable_path_from_configuration(monkeypatch) -> None:
+    """The gate reports a configured path and never invents a host build path."""
+    monkeypatch.setenv("NIBLIT_UI_EXE", r"C:\builds\niblit-ui.exe")
+    ui_gate = evaluate_ui_launch_and_capture_gate()
+    assert ui_gate["ui_exe_configured"] is True
+    assert ui_gate["ui_exe_path"] == r"C:\builds\niblit-ui.exe"
+
+    manifest = build_prerequisite_gate_manifest()
+    reported = manifest["gates"]["ui_launch_and_screenshot_approval"]
+    assert reported["ui_exe_configured"] is True
+    assert reported["ui_exe_path"] == r"C:\builds\niblit-ui.exe"
+
+    monkeypatch.delenv("NIBLIT_UI_EXE", raising=False)
+    explicit = evaluate_ui_launch_and_capture_gate(ui_exe_path=r"E:\explicit\niblit-ui.exe")
+    assert explicit["ui_exe_configured"] is True
+    assert explicit["ui_exe_path"] == r"E:\explicit\niblit-ui.exe"
 
 
 def test_partial_and_full_gate_manifest_flags() -> None:
@@ -86,3 +106,6 @@ def test_order_and_ui_gate_helpers_respect_guardrails() -> None:
     assert ui_state["satisfied"] is False
     assert ui_state["dispatched"] is False
     assert ui_state["backend_default"] == "paper"
+    # No executable is configured in this test, so no host path is reported.
+    assert ui_state["ui_exe_configured"] is False
+    assert "ui_exe_path" not in ui_state

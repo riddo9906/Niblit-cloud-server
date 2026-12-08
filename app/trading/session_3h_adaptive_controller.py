@@ -5,9 +5,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 import uuid
 
-PROTECTED_POSITION_ID = "622748453"
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_TRADING_BACKEND,
+    PROTECTED_POSITION_ID,
+)
+
 ALLOWED_SESSION_SYMBOLS = {"ETHUSD", "ETHUSDm", "BTCUSD", "BTCUSDm"}
-DEFAULT_TRADING_BACKEND = "paper"
 DEFAULT_SESSION_STATE_PATH = (
     r"D:\NiblitAIOS\integrations\freebuff\test-artifacts\session_state\governed_session_state.json"
 )

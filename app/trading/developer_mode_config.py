@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from app.trading.mt5_governance import MAX_STEPS_PER_CALL
-
-PROTECTED_POSITION_ID = "622748453"
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_TRADING_BACKEND,
+    MAX_STEPS_PER_CALL,
+    PROTECTED_POSITION_ID,
+)
 
 
 def build_developer_mode_profile(
     profile_name: str = "niblit-dev-tuning",
-    max_steps: int = 16,
+    max_steps: int = MAX_STEPS_PER_CALL,
     base_lot: float = 0.01,
     min_trades_to_scale: int = 25,
     min_win_rate: float = 0.58,
@@ -26,7 +28,7 @@ def build_developer_mode_profile(
     return {
         "profile_name": profile_name,
         "developer_mode_enabled": True,
-        "trading_backend": "paper",
+        "trading_backend": DEFAULT_TRADING_BACKEND,
         "max_steps_per_call": bounded_steps,
         "schema_version": "1.3.0",
         "micro_lot_tuning": {

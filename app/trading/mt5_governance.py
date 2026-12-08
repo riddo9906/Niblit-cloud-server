@@ -1,4 +1,6 @@
-"""Read-only MT5 snapshot, pre-flight check builder, and GGUF header floor helper."""
+"""Read-only MT5 snapshot, pre-flight check builder, GGUF header floor helper,
+and the single source of governance constants shared across the trading app.
+"""
 
 from __future__ import annotations
 
@@ -6,9 +8,84 @@ import os
 import struct
 from typing import Any, Dict, List, Optional
 
+# --- governance constants ---------------------------------------------------
+#
+# Everything below is declared once, here. Every execution, readiness and
+# payload surface imports it from this module, so two responses can never report
+# different governance values. tests/test_governance_constants.py fails if one
+# of these literals is written into another module under app/.
+
+DEFAULT_TRADING_BACKEND = "paper"
+
 MAX_STEPS_PER_CALL = 16
+
 GGUF_MAGIC = b"GGUF"
+
+#: The protected broker position ticket. Declared here once; every execution and
+#: readiness surface imports it so no payload can report a different governance
+#: value. Guarded by tests/test_governance_constants.py.
 RESERVED_BROKER_POSITION = 622748453
+PROTECTED_POSITION_ID = str(RESERVED_BROKER_POSITION)
+
+#: Operator hard ceilings. The operator may tighten these, never exceed them.
+HARD_MAX_VOLUME = 0.10
+HARD_MAX_POSITIONS = 1
+DEFAULT_MAX_VOLUME = 0.01
+
+#: MT5 SYMBOL_TRADE_MODE_FULL: the only trade mode that permits both directions.
+SYMBOL_TRADE_MODE_FULL = 4
+
+#: Direction aliases shared by the sizing and pre-trade engines.
+LONG_SIDES = frozenset({"long", "buy"})
+SHORT_SIDES = frozenset({"short", "sell"})
+
+#: Demo account evidence contract reported by the broker and Core desk adapters.
+CORE_DESK_URL_ENV = "NIBLIT_CORE_DESK_URL"
+CORE_DESK_TOKEN_ENV = "NIBLIT_CORE_DESK_TOKEN"
+DEMO_SCHEMA_VERSIONS = frozenset({"exness-demo/1", "mt5-demo/1"})
+
+#: The desktop executable is configuration, never a baked-in build directory.
+UI_EXE_ENV = "NIBLIT_UI_EXE"
+
+#: Local service ports. Pinned: a listener on a different port is drift.
+NIBLIT_CORE_PORT = 8801
+NIBLIT_MCP_GATEWAY_PORT = 8794
+NIBLIT_BRAIN_PORT = 8795
+NIBLIT_CLOUD_PORT = 8791
+OLLAMA_PORT = 11435
+
+#: The two operator-approved processes observed on 2026-12-02. Any PID or port
+#: drift blocks a restart plan; nothing here can restart a process.
+NIBLIT_CORE_PID = 18468
+NIBLIT_MCP_GATEWAY_PID = 4404
+
+EXPECTED_RESTART_SERVICES = {
+    "niblit-core": {"port": NIBLIT_CORE_PORT, "pid": NIBLIT_CORE_PID},
+    "niblit-mcp-gateway": {
+        "port": NIBLIT_MCP_GATEWAY_PORT,
+        "pid": NIBLIT_MCP_GATEWAY_PID,
+    },
+}
+EXPECTED_RESTART_PLAN = {
+    "niblit-core": NIBLIT_CORE_PID,
+    "mcp-gateway": NIBLIT_MCP_GATEWAY_PID,
+}
+RESTART_HEALTH_CHECKS = {
+    "niblit-core": f"http://127.0.0.1:{NIBLIT_CORE_PORT}/health",
+    "niblit-mcp-gateway": f"http://127.0.0.1:{NIBLIT_MCP_GATEWAY_PORT}/healthz",
+}
+REQUIRED_LOCAL_HEALTH_PORTS = (
+    str(NIBLIT_CORE_PORT),
+    str(NIBLIT_MCP_GATEWAY_PORT),
+    str(NIBLIT_BRAIN_PORT),
+)
+DEFAULT_EDGE_PORTS = {
+    "niblit_core": NIBLIT_CORE_PORT,
+    "mcp_gateway": NIBLIT_MCP_GATEWAY_PORT,
+    "gemini_mcp_edge": NIBLIT_BRAIN_PORT,
+    "niblit_cloud": NIBLIT_CLOUD_PORT,
+    "ollama": OLLAMA_PORT,
+}
 
 
 def gguf_body_floor_bytes(tensor_count: int, metadata_field_count: int) -> int:
@@ -38,7 +115,7 @@ def inspect_gguf_header(path: str) -> Dict[str, Any]:
 
 def trading_backend_mode() -> str:
     """Return active trading backend mode, defaulting safely to 'paper'."""
-    return (os.environ.get("NIBLIT_TRADING_BACKEND") or "paper").strip().lower()
+    return (os.environ.get("NIBLIT_TRADING_BACKEND") or DEFAULT_TRADING_BACKEND).strip().lower()
 
 
 def build_governed_trade_request(

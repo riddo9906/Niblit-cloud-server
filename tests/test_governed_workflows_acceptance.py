@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from app.trading.governed_workflows import (
     ActionScope,
     GovernedWorkflowEngine,
@@ -250,7 +252,6 @@ def test_end_to_end_gate_readiness_and_release_manifest():
         local_health={"8801": True, "8794": True},
         external_mcp_ok=False,
         external_mcp_error="CONNECTION_CLOSED",
-        mt5_installed=False,
         release_manifest=manifest,
     )
     assert drift["backend_default"] == "paper"
@@ -271,12 +272,34 @@ def test_end_to_end_gate_readiness_and_release_manifest():
         live_services={"niblit-core": 18468, "mcp-gateway": 4404},
         local_health={"8801": True, "8794": True},
         external_mcp_ok=True,
-        mt5_installed=False,
         release_manifest=manifest,
     )
     assert matched["gates"]["external_token_and_restart"]["plan_matches_live"] is True
     assert matched["gates"]["external_token_and_restart"]["ready"] is True
     assert matched["gates"]["external_token_and_restart"]["external_diagnosis"] is None
+
+
+def test_end_to_end_gate_readiness_rejects_mt5_terminal_state():
+    """A local MT5 terminal is not evidence of readiness, so the API must not accept it."""
+    import inspect
+    from app.trading.governed_workflows import build_end_to_end_gate_readiness
+
+    assert "mt5_installed" not in inspect.signature(build_end_to_end_gate_readiness).parameters
+    with pytest.raises(TypeError):
+        build_end_to_end_gate_readiness(mt5_installed=True)
+
+
+def test_readiness_reports_an_unconfigured_release_manifest(monkeypatch):
+    """No configured manifest path means not_configured, never a host drive lookup."""
+    from app.trading.governed_workflows import build_end_to_end_gate_readiness
+
+    monkeypatch.delenv("NIBLIT_UI_EXE", raising=False)
+    result = build_end_to_end_gate_readiness()
+
+    assert result["release_manifest_ok"] is False
+    assert result["release_manifest_status"] == "not_configured"
+    assert "ui_exe_path" not in result["gates"]["ui_launch_and_screenshot"]
+    assert result["gates"]["ui_launch_and_screenshot"]["ui_exe_configured"] is False
 
 
 def test_fastapi_router_governed_endpoints_wired(monkeypatch):
@@ -292,6 +315,7 @@ def test_fastapi_router_governed_endpoints_wired(monkeypatch):
     app.dependency_overrides[require_trading_read_access] = lambda: None
     app.dependency_overrides[require_trading_control_access] = lambda: None
 
+    monkeypatch.delenv("NIBLIT_RELEASE_MANIFEST", raising=False)
     client = TestClient(app)
 
     r_ready = client.get("/trading/governed/readiness")
@@ -300,6 +324,8 @@ def test_fastapi_router_governed_endpoints_wired(monkeypatch):
     assert body_ready["backend_default"] == "paper"
     assert body_ready["dispatched"] is False
     assert body_ready["excluded_position_id"] == PROTECTED_POSITION_ID
+    assert body_ready["release_manifest_status"] == "not_configured"
+    assert body_ready["release_manifest_ok"] is False
 
     r_sess = client.post(
         "/trading/governed/session-3h/evaluate",

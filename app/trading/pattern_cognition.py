@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List, Sequence
 
-MAX_STEPS_PER_CALL = 16
+from app.trading.mt5_governance import MAX_STEPS_PER_CALL  # single governance source
 DERIVATIVE_SCHEMA_VERSION = "1.3.0"
 DERIVATIVE_PARAMETER_ROLE_COUNT = 6_855_168
 

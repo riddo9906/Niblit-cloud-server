@@ -15,16 +15,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.trading.governed_workflows import (  # noqa: E402
-    ActionScope,
-    GovernedWorkflowEngine,
-    PROTECTED_POSITION_ID,
-    build_end_to_end_gate_readiness,
-    diagnose_external_mcp_endpoint,
-)
-
-
 def main() -> None:
+    from app.trading.governed_workflows import (
+        ActionScope,
+        GovernedWorkflowEngine,
+        PROTECTED_POSITION_ID,
+        build_end_to_end_gate_readiness,
+        diagnose_external_mcp_endpoint,
+    )
+
     healthy_local = {"8801": True, "8794": True, "8795": True}
     expired = diagnose_external_mcp_endpoint(
         endpoint_url="https://sufficient-legislation-issued-icq.trycloudflare.com/mcp",
@@ -96,7 +95,6 @@ def main() -> None:
         external_endpoint_url="https://impact-seq-clinton-debian.trycloudflare.com/mcp",
         external_dns_resolved=True,
         external_http_status=401,
-        mt5_installed=False,
     )
     assert expired["category"] == "dns_resolution_failed"
     assert active_unauthenticated["category"] == "expected_oauth_challenge"

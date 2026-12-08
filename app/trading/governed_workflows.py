@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 from functools import wraps
 from pathlib import Path
+import os
 import threading
 import re
 from dataclasses import dataclass
@@ -17,14 +18,19 @@ from app.trading.governed_ledger import (
     calculate_entry_hash,
 )
 
-PROTECTED_POSITION_ID = "622748453"
-
-# The staged restart plan is intentionally pinned to the two operator-approved
-# processes observed on 2026-12-02. Any PID, port, or service-set drift blocks it.
-EXPECTED_RESTART_SERVICES = {
-    "niblit-core": {"port": 8801, "pid": 18468},
-    "niblit-mcp-gateway": {"port": 8794, "pid": 4404},
-}
+from app.trading.mt5_governance import (  # single governance source
+    DEFAULT_EDGE_PORTS,
+    DEFAULT_TRADING_BACKEND,
+    EXPECTED_RESTART_PLAN,
+    EXPECTED_RESTART_SERVICES,
+    NIBLIT_BRAIN_PORT,
+    NIBLIT_CORE_PORT,
+    NIBLIT_MCP_GATEWAY_PORT,
+    PROTECTED_POSITION_ID,
+    REQUIRED_LOCAL_HEALTH_PORTS,
+    RESTART_HEALTH_CHECKS,
+    UI_EXE_ENV,
+)
 
 
 def build_restart_plan_manifest(
@@ -66,10 +72,7 @@ def build_restart_plan_manifest(
         "manifest_valid": bool(details_match and change_id.strip()),
         "execution_authorized": False,
         "restart_allowed": False,
-        "health_checks": {
-            "niblit-core": "http://127.0.0.1:8801/health",
-            "niblit-mcp-gateway": "http://127.0.0.1:8794/healthz",
-        },
+        "health_checks": dict(RESTART_HEALTH_CHECKS),
         "rollback_criteria": list(rollback_criteria or [
             "Either service fails its post-restart health check.",
             "A required listener is absent or owned by an unexpected PID.",
@@ -171,7 +174,7 @@ def diagnose_external_mcp_endpoint(
     host = (parsed.hostname or "").lower()
     tunnel_posture = classify_tunnel_posture(endpoint_url=endpoint_url)
     quick_tunnel = bool(tunnel_posture["ephemeral_hostname"])
-    required_ports = ("8801", "8794", "8795")
+    required_ports = REQUIRED_LOCAL_HEALTH_PORTS
     health = {str(key).rsplit(":", 1)[-1]: bool(value) for key, value in (local_health or {}).items()}
     unhealthy_ports = [port for port in required_ports if port in health and not health[port]]
     missing_ports = [port for port in required_ports if port not in health]
@@ -198,7 +201,11 @@ def diagnose_external_mcp_endpoint(
         diagnosis = f"The public endpoint returned HTTP {public_http_status}; inspect its response and upstream health."
     elif missing_ports:
         category = "local_health_incomplete"
-        diagnosis = "A complete local health snapshot for ports 8801, 8794, and 8795 is required before interpreting the public response."
+        diagnosis = (
+            "A complete local health snapshot for ports "
+            f"{', '.join(REQUIRED_LOCAL_HEALTH_PORTS[:-1])}, and {REQUIRED_LOCAL_HEALTH_PORTS[-1]} "
+            "is required before interpreting the public response."
+        )
     else:
         category = "external_endpoint_unverified"
         diagnosis = "No conclusive public HTTP or transport result was supplied."
@@ -242,7 +249,8 @@ def classify_tunnel_posture(
     ]
     route_ok = any(
         str(row.get("service", "")).strip().lower() in (
-            "http://127.0.0.1:8795", "http://localhost:8795"
+            f"http://127.0.0.1:{NIBLIT_BRAIN_PORT}",
+            f"http://localhost:{NIBLIT_BRAIN_PORT}",
         )
         for row in matching_routes
     )
@@ -280,7 +288,7 @@ def classify_tunnel_posture(
         "catch_all_ingress_configured": catch_all_configured,
         "cloudflared_modified": False,
         "recommendation": (
-            "Migrate to a named tunnel with stable DNS and ingress to 127.0.0.1:8795."
+            f"Migrate to a named tunnel with stable DNS and ingress to 127.0.0.1:{NIBLIT_BRAIN_PORT}."
             if quick or not named_verified else
             "Named tunnel configuration matches the Gemini MCP origin; verify Cloudflare DNS and tunnel runtime separately."
         ),
@@ -364,9 +372,13 @@ class GovernedWorkflowEngine:
         self._ledger = DurableGovernedLedger(storage_path) if storage_path is not None else None
         if self._ledger is not None:
             for item in self._ledger.load_approvals():
+                try:
+                    parsed_action: Any = ActionScope(item["action"])
+                except ValueError:
+                    parsed_action = str(item["action"])
                 record = ApprovalRecord(
                     approval_id=item["approval_id"],
-                    action=ActionScope(item["action"]),
+                    action=parsed_action,
                     scope=item["scope"],
                     environment=item["environment"],
                     approver=item["approver"],
@@ -384,7 +396,7 @@ class GovernedWorkflowEngine:
     def _approval_payload(record: ApprovalRecord) -> Dict[str, Any]:
         return {
             "approval_id": record.approval_id,
-            "action": record.action.value,
+            "action": getattr(record.action, "value", str(record.action)),
             "scope": record.scope,
             "environment": record.environment,
             "approver": record.approver,
@@ -683,7 +695,7 @@ class GovernedWorkflowEngine:
             )
             return {
                 "dispatched": False,
-                "backend_default": "paper",
+                "backend_default": DEFAULT_TRADING_BACKEND,
                 "excluded_position_id": PROTECTED_POSITION_ID,
                 "receipt": receipt,
             }
@@ -701,7 +713,7 @@ class GovernedWorkflowEngine:
             )
             return {
                 "dispatched": False,
-                "backend_default": "paper",
+                "backend_default": DEFAULT_TRADING_BACKEND,
                 "excluded_position_id": PROTECTED_POSITION_ID,
                 "receipt": receipt,
             }
@@ -725,7 +737,7 @@ class GovernedWorkflowEngine:
             )
             return {
                 "dispatched": False,
-                "backend_default": "paper",
+                "backend_default": DEFAULT_TRADING_BACKEND,
                 "excluded_position_id": PROTECTED_POSITION_ID,
                 "receipt": receipt,
             }
@@ -742,14 +754,14 @@ class GovernedWorkflowEngine:
             )
             return {
                 "dispatched": False,
-                "backend_default": "paper",
+                "backend_default": DEFAULT_TRADING_BACKEND,
                 "excluded_position_id": PROTECTED_POSITION_ID,
                 "receipt": receipt,
             }
 
         if approval.single_use and not self._consume_approval(approval):
             receipt = self._record_audit(actor=actor, action=expected_action, scope=scope, approval_reference=approval_id, result="rejected_concurrent_or_replayed_approval", correlation_id=corr_id, now=ts)
-            return {"dispatched": False, "backend_default": "paper", "excluded_position_id": PROTECTED_POSITION_ID, "receipt": receipt}
+            return {"dispatched": False, "backend_default": DEFAULT_TRADING_BACKEND, "excluded_position_id": PROTECTED_POSITION_ID, "receipt": receipt}
 
         try:
             broker_res = dispatch_fn(order_request)
@@ -764,7 +776,7 @@ class GovernedWorkflowEngine:
             )
             return {
                 "dispatched": True,
-                "backend_default": "paper",
+                "backend_default": DEFAULT_TRADING_BACKEND,
                 "excluded_position_id": PROTECTED_POSITION_ID,
                 "broker_result": broker_res,
                 "receipt": receipt,
@@ -783,7 +795,7 @@ class GovernedWorkflowEngine:
             )
             return {
                 "dispatched": bool(reconciled.get("executed", False)),
-                "backend_default": "paper",
+                "backend_default": DEFAULT_TRADING_BACKEND,
                 "excluded_position_id": PROTECTED_POSITION_ID,
                 "reconciled": reconciled,
                 "receipt": receipt,
@@ -870,23 +882,36 @@ def build_end_to_end_gate_readiness(
     external_dns_resolved: Optional[bool] = None,
     external_http_status: Optional[int] = None,
     external_transport_error: str = "",
-    mt5_installed: Optional[bool] = None,
+    demo_profile_eligible: Optional[bool] = None,
     demo_order_approved: bool = False,
     live_order_approved: bool = False,
     ui_launch_approved: bool = False,
     screenshot_capture_approved: bool = False,
     release_manifest: Optional[Dict[str, Any]] = None,
+    release_manifest_status: str = "",
 ) -> Dict[str, Any]:
-    """Return a deterministic end-to-end readiness summary without reading secrets or mutating state."""
-    import importlib.util
+    """Return a deterministic end-to-end readiness summary without reading secrets or mutating state.
 
-    if mt5_installed is None:
+    Demo readiness follows the same rule as governed-mode capabilities: it comes
+    from the configured Core demo profile (``profile_status``) and nothing else.
+    A locally installed or connected MT5 terminal is not a verified account, so
+    the function takes no terminal state at all; the result cannot change with
+    whichever terminal this host has open. Funded execution stays disabled in
+    this build regardless of approval.
+    """
+    from app.trading.demo_verification import profile_status
+
+    demo_profile_issues: List[str] = []
+    if demo_profile_eligible is None:
         try:
-            mt5_installed = importlib.util.find_spec("MetaTrader5") is not None
-        except (ImportError, ValueError):
-            mt5_installed = False
+            profile = profile_status()
+            demo_profile_eligible = bool(profile.get("eligible"))
+            demo_profile_issues = list(profile.get("issues") or [])[:12]
+        except Exception:  # noqa: BLE001 - an unreadable profile is simply not eligible
+            demo_profile_eligible = False
+            demo_profile_issues = ["profile_status_unavailable"]
 
-    plan = dict(approved_restart_plan or {"niblit-core": 18468, "mcp-gateway": 4404})
+    plan = dict(approved_restart_plan or EXPECTED_RESTART_PLAN)
     live = dict(live_services or {})
     plan_matches_live = bool(live) and plan == live
     restart_ready = bool(external_token_present and restart_approved and plan_matches_live)
@@ -907,14 +932,20 @@ def build_end_to_end_gate_readiness(
         )
 
     manifest = dict(release_manifest or {})
+    # A readiness answer must not depend on which machine is asking, so the
+    # manifest is only ever loaded from a configured path and the absence of
+    # one is reported explicitly instead of silently reading a host drive.
+    manifest_status = (release_manifest_status or "").strip() or (
+        "loaded" if manifest else "not_configured"
+    )
     manifest_ok = (
-        manifest.get("backend_default") == "paper"
+        manifest.get("backend_default") == DEFAULT_TRADING_BACKEND
         and manifest.get("dispatched_default") is False
         and manifest.get("excluded_position_id") == PROTECTED_POSITION_ID
     ) if manifest else False
 
     return {
-        "backend_default": "paper",
+        "backend_default": DEFAULT_TRADING_BACKEND,
         "dispatched": False,
         "excluded_position_id": PROTECTED_POSITION_ID,
         "gates": {
@@ -923,7 +954,13 @@ def build_end_to_end_gate_readiness(
                 "restart_approved": bool(restart_approved),
                 "plan_matches_live": plan_matches_live,
                 "ready": restart_ready,
-                "local_health": dict(local_health or {"8801": False, "8794": False}),
+                "local_health": dict(
+                    local_health
+                    or {
+                        str(NIBLIT_CORE_PORT): False,
+                        str(NIBLIT_MCP_GATEWAY_PORT): False,
+                    }
+                ),
                 "external_mcp_ok": bool(external_mcp_ok),
                 "external_endpoint_url": external_endpoint_url,
                 "external_diagnosis": ext_diag,
@@ -931,20 +968,23 @@ def build_end_to_end_gate_readiness(
                 "auto_restart": False,
             },
             "trading_order_dispatch": {
-                "mt5_installed": bool(mt5_installed),
+                "demo_profile_eligible": bool(demo_profile_eligible),
+                "demo_profile_issues": demo_profile_issues,
                 "demo_order_approved": bool(demo_order_approved),
                 "live_order_approved": bool(live_order_approved),
-                "ready_demo": bool(mt5_installed and demo_order_approved),
-                "ready_live": bool(mt5_installed and live_order_approved),
+                "ready_demo": bool(demo_profile_eligible and demo_order_approved),
+                "ready_live": False,
+                "live_blocker": "funded_execution_not_enabled",
                 "excluded_position_id": PROTECTED_POSITION_ID,
             },
             "ui_launch_and_screenshot": {
                 "ui_launch_approved": bool(ui_launch_approved),
                 "screenshot_capture_approved": bool(screenshot_capture_approved),
-                "ui_exe_path": r"D:\NiblitAIOS\integrations\freebuff\build-artifacts\repackaged-release\niblit-ui.exe",
+                "ui_exe_configured": bool((os.environ.get(UI_EXE_ENV) or "").strip()),
             },
         },
         "release_manifest_ok": manifest_ok,
+        "release_manifest_status": manifest_status,
     }
 
 
@@ -979,13 +1019,7 @@ def build_edge_and_tunnel_readiness(
 
     ports = dict(
         edge_ports
-        or {
-            "niblit_core": 8801,
-            "mcp_gateway": 8794,
-            "gemini_mcp_edge": 8795,
-            "niblit_cloud": 8791,
-            "ollama": 11435,
-        }
+        or dict(DEFAULT_EDGE_PORTS)
     )
     listeners: Dict[str, bool] = {}
     for name, port in ports.items():
@@ -1006,7 +1040,7 @@ def build_edge_and_tunnel_readiness(
             plan_status = "unreadable"
 
     return {
-        "backend_default": "paper",
+        "backend_default": DEFAULT_TRADING_BACKEND,
         "dispatched": False,
         "excluded_position_id": PROTECTED_POSITION_ID,
         "local_listeners": listeners,

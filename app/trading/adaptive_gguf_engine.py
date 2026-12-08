@@ -5,8 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, List
 
-PROTECTED_POSITION_ID = "622748453"
-MAX_ADAPTIVE_STEPS = 16
+from app.trading.mt5_governance import (  # single governance source
+    MAX_STEPS_PER_CALL,
+    PROTECTED_POSITION_ID,
+)
 
 
 @dataclass(frozen=True)
@@ -70,7 +72,7 @@ def build_bidirectional_cognition_cycle(
         "pattern_count": len(patterns_detected),
         "win_rate": float(performance_stats.get("win_rate", 0.0)),
         "avg_slippage_points": float(performance_stats.get("avg_slippage_points", 0.0)),
-        "max_steps_per_call": min(MAX_ADAPTIVE_STEPS, 16),
+        "max_steps_per_call": MAX_STEPS_PER_CALL,
     }
     gguf_to_engine = {
         "model": gguf_model,

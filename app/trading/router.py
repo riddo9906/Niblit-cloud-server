@@ -17,6 +17,7 @@ from ..security import (
 )
 from .api_models import ReasoningProposalRequest
 from .models import PortfolioState, TradeProposal
+from .mt5_governance import DEFAULT_TRADING_BACKEND
 
 logger = logging.getLogger(__name__)
 
@@ -492,25 +493,31 @@ def governed_gate_readiness() -> dict[str, Any]:
     from .governed_workflows import build_end_to_end_gate_readiness
 
     manifest = None
-    manifest_path = Path(
-        r"D:\NiblitAIOS\integrations\freebuff\build-artifacts\repackaged-release\RELEASE-MANIFEST.json"
-    )
-    if manifest_path.is_file():
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except Exception:
-            manifest = None
+    manifest_status = "not_configured"
+    raw_manifest_path = (os.environ.get("NIBLIT_RELEASE_MANIFEST") or "").strip()
+    if raw_manifest_path:
+        manifest_path = Path(raw_manifest_path)
+        if not manifest_path.is_file():
+            manifest_status = "missing"
+        else:
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                manifest_status = "loaded"
+            except Exception:
+                manifest_status = "unreadable"
 
     return build_end_to_end_gate_readiness(
         external_token_present=bool(os.environ.get("NIBLIT_EXTERNAL_TOKEN")),
         release_manifest=manifest,
+        release_manifest_status=manifest_status,
     )
 
 
 @router.get("/governed/audit", dependencies=_READ)
 def governed_audit_receipts(limit: int = 50) -> dict[str, Any]:
     """Return recent immutable governed-workflow audit receipts without secret material."""
-    from .governed_workflows import PROTECTED_POSITION_ID, get_governed_workflow_engine
+    from .governed_workflows import get_governed_workflow_engine
+    from .mt5_governance import PROTECTED_POSITION_ID
 
     entries = get_governed_workflow_engine().audit_log
     return {
@@ -523,7 +530,8 @@ def governed_audit_receipts(limit: int = 50) -> dict[str, Any]:
 @router.post("/governed/preflight/screen", dependencies=_CONTROL)
 def governed_preflight_screen(payload: dict[str, Any]) -> dict[str, Any]:
     """Screen candidate symbols against broker min-lot and free-margin bounds without dispatching."""
-    from .mt5_official_order_control import PROTECTED_POSITION_ID, screen_affordable_symbols
+    from .mt5_governance import PROTECTED_POSITION_ID
+    from .mt5_official_order_control import screen_affordable_symbols
 
     symbols = [str(s) for s in (payload.get("symbols") or ["ETHUSDm", "BTCUSDm"])]
     side = str(payload.get("side") or "buy")
@@ -532,7 +540,7 @@ def governed_preflight_screen(payload: dict[str, Any]) -> dict[str, Any]:
         import MetaTrader5 as mt5  # type: ignore
     except ImportError:
         return {
-            "backend_default": "paper",
+            "backend_default": DEFAULT_TRADING_BACKEND,
             "dispatched": False,
             "excluded_position_id": PROTECTED_POSITION_ID,
             "error": "MetaTrader5_not_installed",
@@ -542,7 +550,7 @@ def governed_preflight_screen(payload: dict[str, Any]) -> dict[str, Any]:
 
     if not mt5.initialize():
         return {
-            "backend_default": "paper",
+            "backend_default": DEFAULT_TRADING_BACKEND,
             "dispatched": False,
             "excluded_position_id": PROTECTED_POSITION_ID,
             "error": f"mt5_initialize_failed:{mt5.last_error()}",
@@ -577,51 +585,182 @@ def governed_session_3h_evaluate(payload: dict[str, Any]) -> dict[str, Any]:
 
 @router.post("/governed/dispatch", dependencies=_CONTROL)
 def governed_order_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
-    """Dispatch a single-use, expiring, precheck-validated demo/live order through GovernedWorkflowEngine."""
-    from .governed_workflows import get_governed_workflow_engine
+    """The sole Cloud broker path; Core must consume the approval and lease first."""
+    import json
+    import math
 
-    engine = get_governed_workflow_engine()
-    actor = str(payload.get("actor") or "operator")
-    environment = str(payload.get("environment") or "paper")
-    approval_id = payload.get("approval_id")
-    order_request = dict(payload.get("order_request") or {})
-
-    def _precheck(req: dict[str, Any]) -> bool:
-        try:
-            import MetaTrader5 as mt5  # type: ignore
-        except ImportError:
-            return False
-        if not mt5.initialize():
-            return False
-        try:
-            chk = mt5.order_check(req)
-            return chk is not None and int(getattr(chk, "retcode", -1)) == 0
-        finally:
-            mt5.shutdown()
-
-    def _dispatch(req: dict[str, Any]) -> dict[str, Any]:
-        import MetaTrader5 as mt5  # type: ignore
-
-        if not mt5.initialize():
-            return {"ok": False, "error": mt5.last_error()}
-        try:
-            res = mt5.order_send(req)
-            return res._asdict() if hasattr(res, "_asdict") else {"raw": str(res)}
-        finally:
-            mt5.shutdown()
-
-    def _reconcile(corr_id: str) -> dict[str, Any]:
-        return {"executed": False, "status": "reconciliation_required", "correlation_id": corr_id}
-
-    return engine.execute_order_dispatch(
-        actor=actor,
-        environment=environment,
-        approval_id=str(approval_id) if approval_id else None,
-        order_request=order_request,
-        precheck_fn=_precheck,
-        dispatch_fn=_dispatch,
-        reconcile_fn=_reconcile,
+    from .executor_core_client import CoreExecutorClient, CoreExecutorRefused
+    from .governed_workflows import ActionScope, get_governed_workflow_engine
+    from .mt5_dispatch import (
+        DispatchRefused, build_order_request, dispatch as mt5_send,
+        precheck as mt5_precheck,
     )
+    from .mt5_executor_terminal import ExecutorTerminalError, initialize_executor_terminal
+
+    actor = str(payload.get("actor") or "operator")[:80]
+    approval_id = str(payload.get("approval_id") or "").strip()
+    trace_id = str(payload.get("trace_id") or "").strip()
+    environment = str(payload.get("environment") or "").strip().lower()
+    order_request = dict(payload.get("order_request") or {})
+    ticket = dict(payload.get("ticket") or {})
+    if environment != "demo":
+        raise HTTPException(status_code=403, detail={"code": "demo_only_executor"})
+    if not approval_id or not trace_id or not order_request or not ticket:
+        raise HTTPException(status_code=422, detail={"code": "core_approval_trace_and_ticket_required"})
+
+    expected_ticket = {
+        "symbol": str(order_request.get("symbol") or "").strip().upper(),
+        "side": str(order_request.get("side") or order_request.get("type") or "").strip().lower(),
+        "volume": float(order_request.get("volume") or 0),
+        "price": float(order_request.get("price") or 0),
+        "sl": (None if order_request.get("sl", order_request.get("stop_loss")) in (None, "")
+               else float(order_request.get("sl", order_request.get("stop_loss")))),
+        "tp": (None if order_request.get("tp", order_request.get("take_profit")) in (None, "")
+               else float(order_request.get("tp", order_request.get("take_profit")))),
+        "executing_identity": str(ticket.get("executing_identity") or ""),
+    }
+    supplied_ticket = {
+        "symbol": str(ticket.get("symbol") or "").strip().upper(),
+        "side": str(ticket.get("side") or "").strip().lower(),
+        "volume": float(ticket.get("volume") or 0),
+        "price": float(ticket.get("price") or 0),
+        "sl": None if ticket.get("sl") is None else float(ticket.get("sl")),
+        "tp": None if ticket.get("tp") is None else float(ticket.get("tp")),
+        "executing_identity": str(ticket.get("executing_identity") or ""),
+    }
+    if expected_ticket != supplied_ticket:
+        raise HTTPException(status_code=409, detail={"code": "approval_digest_mismatch"})
+
+    client = CoreExecutorClient()
+    lease = None
+    mt5 = None
+    consumed = None
+    terminal_identity = None
+    engine = get_governed_workflow_engine()
+
+    def receipt(result: str, reason: str, detail: dict[str, Any] | None = None) -> bool:
+        try:
+            engine._record_audit(
+                actor=actor, action=ActionScope.TRADING_DEMO_DISPATCH,
+                scope=f"demo:{supplied_ticket['symbol']}",
+                approval_reference=approval_id, result=result,
+                correlation_id=trace_id, detail=json.dumps(detail or {}, sort_keys=True),
+            )
+            return True
+        except Exception:
+            logger.exception("Cloud execution receipt append failed for trace_id=%s", trace_id)
+            return False
+
+    try:
+        import MetaTrader5 as mt5_module  # type: ignore
+        mt5 = mt5_module
+        terminal_identity = initialize_executor_terminal(mt5)
+        if terminal_identity["identity"] != supplied_ticket["executing_identity"]:
+            raise DispatchRefused("executor_identity_mismatch",
+                                  "the attached portable terminal does not match the approved executor identity")
+
+        lease = client.acquire(
+            trace_id=trace_id, owner_identity=terminal_identity["identity"], ttl_seconds=60
+        )
+        # The precheck reads live broker positions and applies the canonical caps.
+        built = build_order_request(mt5, order_request)
+        if (built["symbol"] != supplied_ticket["symbol"]
+                or abs(float(built["volume"]) - supplied_ticket["volume"]) > 1e-9
+                or abs(float(built["price"]) - supplied_ticket["price"]) > 1e-8
+                or abs(float(built["sl"]) - float(supplied_ticket["sl"] or 0)) > 1e-8
+                or abs(float(built["tp"]) - float(supplied_ticket["tp"] or 0)) > 1e-8):
+            raise DispatchRefused("approval_digest_mismatch",
+                                  "the broker-built request differs from the Core-approved ticket")
+        mt5_precheck(mt5, order_request)
+        client.heartbeat(lease_id=lease["lease_id"],
+                         owner_identity=terminal_identity["identity"], trace_id=trace_id)
+        consumed = client.consume(
+            approval_id=approval_id, ticket=supplied_ticket, trace_id=trace_id
+        )
+        client.heartbeat(lease_id=lease["lease_id"],
+                         owner_identity=terminal_identity["identity"], trace_id=trace_id)
+        broker_response = mt5_send(
+            mt5, order_request, core_approval_id=consumed["approval_id"],
+            core_lease_id=lease["lease_id"], trace_id=trace_id,
+        )
+        deal = broker_response.get("deal")
+        fill = None
+        if deal:
+            try:
+                deals = mt5.history_deals_get(ticket=int(deal))
+                if deals:
+                    item = deals[0]
+                    fill = {
+                        "ticket": getattr(item, "ticket", None),
+                        "order": getattr(item, "order", None),
+                        "volume": getattr(item, "volume", None),
+                        "price": getattr(item, "price", None),
+                        "time": getattr(item, "time", None),
+                        "symbol": getattr(item, "symbol", None),
+                        "comment": getattr(item, "comment", None),
+                    }
+            except Exception:
+                fill = None
+        try:
+            raw_positions = mt5.positions_get(symbol=supplied_ticket["symbol"])
+            positions = None if raw_positions is None else [
+                {"ticket": getattr(item, "ticket", None),
+                 "volume": getattr(item, "volume", None),
+                 "price_open": getattr(item, "price_open", None),
+                 "sl": getattr(item, "sl", None), "tp": getattr(item, "tp", None),
+                 "symbol": getattr(item, "symbol", None),
+                 "comment": getattr(item, "comment", None)}
+                for item in raw_positions
+            ]
+        except Exception:
+            positions = None
+        result = {
+            "trace_id": trace_id,
+            "approval_consumption": consumed,
+            "execution_lease_id": lease["lease_id"],
+            "executor_identity": terminal_identity["identity"],
+            "broker_request": broker_response.get("broker_request"),
+            "broker_response": {k: broker_response.get(k) for k in
+                                ("retcode", "order", "deal", "volume", "price", "comment", "ok")},
+            "fill": fill,
+            "positions_after_dispatch": positions,
+            "dispatched": bool(broker_response.get("ok")),
+        }
+        result["receipt_recorded"] = receipt(
+            "dispatched" if result["dispatched"] else "refused",
+            "broker_response_recorded", result,
+        )
+        try:
+            client.release(lease_id=lease["lease_id"],
+                           owner_identity=terminal_identity["identity"], trace_id=trace_id)
+            result["lease_released"] = True
+        except CoreExecutorRefused:
+            result["lease_released"] = False
+        return result
+    except CoreExecutorRefused as exc:
+        receipt("refused", exc.code, {"trace_id": trace_id})
+        headers = {"Retry-After": exc.retry_after} if exc.retry_after else None
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code},
+                            headers=headers) from exc
+    except (DispatchRefused, ExecutorTerminalError) as exc:
+        code = exc.code if hasattr(exc, "code") else str(exc)
+        receipt("refused", code, {"trace_id": trace_id})
+        raise HTTPException(status_code=409, detail={"code": code}) from exc
+    except ImportError as exc:
+        receipt("refused", "mt5_python_package_unavailable")
+        raise HTTPException(status_code=503, detail={"code": "mt5_python_package_unavailable"}) from exc
+    finally:
+        if lease is not None and consumed is None:
+            try:
+                client.release(lease_id=lease["lease_id"],
+                               owner_identity=str(terminal_identity["identity"]), trace_id=trace_id)
+            except Exception:
+                pass
+        if mt5 is not None:
+            try:
+                mt5.shutdown()
+            except Exception:
+                pass
 
 
 @router.post("/governed/intraday/cycle", dependencies=_CONTROL)
@@ -713,9 +852,233 @@ def governed_session_reconnect(payload: dict[str, Any]) -> dict[str, Any]:
             mt5_mod.shutdown()
 
 
+@router.get("/trading/governed/session/latest", dependencies=_READ)
+def governed_session_latest() -> dict[str, Any]:
+    """Return the sanitized persisted latest session state from governed_session_state.json."""
+    from .session_3h_adaptive_controller import DEFAULT_SESSION_STATE_PATH
+    import json
+    from pathlib import Path
+
+    state_path = Path(DEFAULT_SESSION_STATE_PATH)
+    if not state_path.is_file():
+        return {
+            "dispatched": False,
+            "backend_default": DEFAULT_TRADING_BACKEND,
+            "session_id": None,
+            "session_start_utc": None,
+            "session_end_utc": None,
+            "protection": {"position_622748453_excluded": True},
+            "note": "No persisted session state found.",
+        }
+    try:
+        with open(state_path, "r") as f:
+            raw = json.load(f)
+        # Sanitize: strip any sensitive fields
+        sanitized = {
+            "dispatched": raw.get("dispatched", False),
+            "backend_default": raw.get("backend_default", DEFAULT_TRADING_BACKEND),
+            "session_id": raw.get("session_id"),
+            "session_start_utc": raw.get("session_start_utc"),
+            "session_end_utc": raw.get("session_end_utc"),
+            "protection": {
+                "position_622748453_excluded": raw.get("protection", {}).get("position_622748453_excluded", True),
+            },
+            "note": raw.get("note", ""),
+        }
+        return sanitized
+    except Exception as e:
+        return {
+            "dispatched": False,
+            "backend_default": DEFAULT_TRADING_BACKEND,
+            "session_id": None,
+            "session_start_utc": None,
+            "session_end_utc": None,
+            "protection": {"position_622748453_excluded": True},
+            "note": f"Error reading session state: {str(e)[:100]}",
+        }
+
+
 @router.get("/governed/edge-readiness", dependencies=_READ)
 def governed_edge_and_tunnel_readiness() -> dict[str, Any]:
     """Return local edge listener health, staged Quick Tunnel URL, and restart-plan readiness."""
     from .governed_workflows import build_edge_and_tunnel_readiness
 
     return build_edge_and_tunnel_readiness()
+
+
+@router.get("/governed/mt5/verify", dependencies=_READ)
+def governed_mt5_verify() -> dict[str, Any]:
+    """Verify live/demo MT5 terminal connection and account mode without exposing credentials."""
+    from .mt5_governance import PROTECTED_POSITION_ID
+    from .mt5_live_session_runner import probe_sanitized_mt5_terminal
+
+    try:
+        import MetaTrader5 as mt5  # type: ignore
+    except ImportError:
+        return {
+            "connected": False,
+            "error": "MetaTrader5_not_installed",
+            "excluded_position_id": PROTECTED_POSITION_ID,
+        }
+
+    probe = probe_sanitized_mt5_terminal(mt5)
+    if probe.get("connected") and mt5.initialize():
+        try:
+            acct = mt5.account_info()
+            tmode = int(getattr(acct, "trade_mode", -1)) if acct is not None else -1
+            mode_label = {0: "demo", 1: "contest", 2: "live"}.get(tmode, "unknown")
+            probe["trade_mode"] = tmode
+            probe["account_mode"] = mode_label
+        finally:
+            mt5.shutdown()
+    return probe
+
+
+def _mode_capabilities() -> dict[str, Any]:
+    """What the operator may select, derived from verified configuration only.
+
+    Demo eligibility comes from the verified Core demo profile and nothing else.
+    A terminal that happens to be connected on this host is not an account
+    verification: Cloud never talks to MetaTrader, and inferring eligibility
+    from a local probe made the answer depend on whichever account the machine
+    had open. That is why ``governed_mt5_verify`` stays a read-only diagnostic
+    endpoint and is deliberately not consulted here.
+    """
+    from .demo_verification import profile_status
+
+    profile = profile_status()
+    demo_eligible = bool(profile.get("eligible"))
+    issues = list(profile.get("issues") or [])[:12]
+    return {
+        "paper": {"available": True, "blocker": None},
+        "demo": {
+            "available": demo_eligible,
+            "blocker": None if demo_eligible else "demo_profile_not_eligible",
+            "issues": issues,
+        },
+        "live": {
+            "available": False,
+            "blocker": "funded_execution_not_enabled",
+        },
+    }
+
+
+@router.get("/governed/mode", dependencies=_READ)
+def governed_trading_mode_get() -> dict[str, Any]:
+    """Return the persisted governed mode (paper by default; never auto-dispatches)."""
+    from .mt5_governance import PROTECTED_POSITION_ID
+    from .mode_state import read_state
+
+    state = read_state()
+    return {
+        "mode": state["mode"],
+        "persisted": state["persisted"],
+        "backend_default": DEFAULT_TRADING_BACKEND,
+        "dispatched": False,
+        "excluded_position_id": PROTECTED_POSITION_ID,
+        "capabilities": _mode_capabilities(),
+    }
+
+
+@router.post("/governed/mode", dependencies=_CONTROL)
+def governed_trading_mode_set(payload: dict[str, Any], request: Request) -> dict[str, Any]:
+    """Persist paper/demo mode. Live stays unavailable and demo needs a verified account."""
+    from .mt5_governance import PROTECTED_POSITION_ID
+    from .mode_state import write_mode
+
+    requested = str(payload.get("mode") or "paper").strip().lower()
+    if requested not in {"paper", "demo", "live"}:
+        raise HTTPException(status_code=400, detail="Mode must be paper, demo, or live")
+    if requested == "live":
+        if not bool(payload.get("confirm_live", False)):
+            raise HTTPException(
+                status_code=400,
+                detail="Explicit confirm_live=true required to switch to live mode",
+            )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "live_execution_unavailable",
+                "detail": "Funded execution is disabled in this build; demo dispatch requires a single-use approval.",
+            },
+        )
+    if requested == "demo" and not _mode_capabilities()["demo"]["available"]:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "demo_not_verified",
+                "detail": "The Core demo account has not been verified; execution stays disabled.",
+            },
+        )
+    record = write_mode(requested, actor=str(payload.get("actor") or "operator")[:80])
+    return {
+        "mode": record["mode"],
+        "persisted": True,
+        "backend_default": DEFAULT_TRADING_BACKEND,
+        "dispatched": False,
+        "excluded_position_id": PROTECTED_POSITION_ID,
+        "capabilities": _mode_capabilities(),
+    }
+
+
+@router.post("/governed/approval", dependencies=_CONTROL)
+def governed_issue_approval(payload: dict[str, Any]) -> dict[str, Any]:
+    """Issue one scoped, expiring, single-use approval bound to an exact order request."""
+    import hashlib
+    import json as _json
+
+    from .governed_workflows import ActionScope, get_governed_workflow_engine
+    from .mt5_governance import PROTECTED_POSITION_ID
+
+    environment = str(payload.get("environment") or "").strip().lower()
+    if environment not in {"demo", "live"}:
+        raise HTTPException(status_code=400, detail="Environment must be demo or live")
+    if environment == "live":
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "live_execution_unavailable", "detail": "Funded execution is disabled in this build."},
+        )
+    order_request = payload.get("order_request")
+    if not isinstance(order_request, dict) or not order_request:
+        raise HTTPException(status_code=422, detail="order_request is required")
+    if str(order_request.get("position_id", "")) == PROTECTED_POSITION_ID:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "protected_position", "detail": f"position {PROTECTED_POSITION_ID} is excluded"},
+        )
+    if not _mode_capabilities()["demo"]["available"]:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "demo_not_verified", "detail": "The Core demo account has not been verified."},
+        )
+
+    try:
+        ttl = int(payload.get("ttl_seconds", 120))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail="ttl_seconds must be an integer") from exc
+    ttl = max(30, min(120, ttl))
+
+    engine = get_governed_workflow_engine()
+    record = engine.issue_approval(
+        action=ActionScope.TRADING_DEMO_DISPATCH,
+        scope="Demo order dispatch",
+        environment="demo",
+        approver=str(payload.get("actor") or "operator")[:80],
+        ttl_seconds=ttl,
+        single_use=True,
+        binding=dict(order_request),
+    )
+    digest = hashlib.sha256(
+        _json.dumps(order_request, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return {
+        "approval_id": record.approval_id,
+        "action": record.action.value,
+        "environment": record.environment,
+        "expires_at": record.expires_at.isoformat(),
+        "single_use": record.single_use,
+        "binding_digest": digest,
+        "backend_default": DEFAULT_TRADING_BACKEND,
+        "dispatched": False,
+        "excluded_position_id": PROTECTED_POSITION_ID,
+    }
