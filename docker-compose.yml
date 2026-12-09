@@ -9,7 +9,12 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set (see .env.example)}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./deploy/postgres:/docker-entrypoint-initdb.d
+      # Mount the migrations one by one. Mounting the whole deploy/postgres
+      # directory made PostgreSQL init execute pgbouncer-entrypoint.sh, which
+      # fails in this image and aborts a fresh install. Add a new migration as
+      # a new line here so init order stays explicit.
+      - ./deploy/postgres/001-extensions.sql:/docker-entrypoint-initdb.d/001-extensions.sql:ro
+      - ./deploy/postgres/002-derivative-keys.sql:/docker-entrypoint-initdb.d/002-derivative-keys.sql:ro
     ports:
       - "127.0.0.1:5432:5432"
     healthcheck:
@@ -27,11 +32,17 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: "postgres://niblit:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/niblit"
+      # The render script reads this to fill the ini template; without it the
+      # guard fires and the container crash-loops instead of serving.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POOL_MODE: transaction
       SERVER_RESET_QUERY: "DISCARD ALL"
       MAX_CLIENT_CONN: "512"
       DEFAULT_POOL_SIZE: "32"
     entrypoint: ["/bin/sh", "/usr/local/bin/render-pgbouncer-config.sh"]
+    # Overriding the entrypoint drops the image CMD; without this the render
+    # script execs /entrypoint.sh with no arguments and the container exits 0.
+    command: ["/usr/bin/pgbouncer", "/etc/pgbouncer/pgbouncer.ini"]
     volumes:
       - ./deploy/postgres/pgbouncer.ini:/etc/pgbouncer/pgbouncer.ini.template:ro
       - ./deploy/postgres/pgbouncer-entrypoint.sh:/usr/local/bin/render-pgbouncer-config.sh:ro
