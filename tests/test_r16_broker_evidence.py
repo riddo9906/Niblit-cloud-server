@@ -231,11 +231,20 @@ class TestConfigurationFailsClosed:
         assert evidence.reason == "core_desk_token_not_configured"
 
     def test_unreachable_core_is_reported(self, monkeypatch):
+        import urllib.error
+
+        from app.trading import broker_evidence
+
         monkeypatch.setenv("NIBLIT_CORE_DESK_URL", "http://127.0.0.1:9")
         monkeypatch.setenv("NIBLIT_CORE_DESK_TOKEN", "t" * 40)
+
+        def unreachable(*_args, **_kwargs):
+            raise urllib.error.URLError("unreachable")
+
+        monkeypatch.setattr(broker_evidence, "_post_json", unreachable)
         evidence = fetch_market_evidence("EURUSDm", timeout=1.0)
         assert evidence.verified is False
-        assert evidence.reason.startswith("core_desk_")
+        assert evidence.reason == "core_desk_unavailable:URLError"
 
     def test_core_reason_survives_an_http_error(self, monkeypatch):
         """Core's stale/invalid/unavailable distinction must reach the caller."""

@@ -72,6 +72,7 @@ from app.trading.fx_sizing import (
     SizingRequest,
     floor_to_step,
 )
+from app.trading.mt5_governance import HARD_MAX_POSITIONS, HARD_MAX_VOLUME
 from app.trading.instrument_spec import (
     InstrumentSpec,
     InstrumentSpecError,
@@ -551,7 +552,7 @@ class TestPortfolioConditions:
         decision = size(
             side="long",
             portfolio=SizingPortfolio(open_positions=1, same_instrument_volume=-0.05),
-            limits=SizingLimits(max_risk_amount=25.0, max_positions=2),
+            limits=SizingLimits(max_risk_amount=25.0, max_positions=HARD_MAX_POSITIONS + 1),
         )
         assert decision.within_budget
         assert decision.portfolio["hedges_existing_position"] is True
@@ -560,12 +561,15 @@ class TestPortfolioConditions:
         decision = size(
             side="long",
             portfolio=SizingPortfolio(open_positions=1, same_instrument_volume=-0.05),
-            limits=SizingLimits(max_risk_amount=25.0, max_positions=2, allow_hedging=False),
+            limits=SizingLimits(max_risk_amount=25.0, max_positions=HARD_MAX_POSITIONS + 1, allow_hedging=False),
         )
         assert decision.rejection_reason == REASON_HEDGING_FORBIDDEN
 
     def test_concurrent_position_limit(self):
-        decision = size(portfolio=SizingPortfolio(open_positions=1))
+        decision = size(
+            portfolio=SizingPortfolio(open_positions=HARD_MAX_POSITIONS),
+            limits=SizingLimits(max_positions=HARD_MAX_POSITIONS),
+        )
         assert decision.rejection_reason == REASON_POSITION_LIMIT
 
     def test_aggregate_open_risk_limit(self):
@@ -597,7 +601,7 @@ class TestPortfolioConditions:
         assert decision.rejection_reason == REASON_CORRELATION_LIMIT
 
     def test_actual_demo_account_parameters_reject_the_maximum_volume(self):
-        # The real demo account: USD 10,003.54 equity, leverage 2. The 0.10-lot
+        # The real demo account: USD 10,003.54 equity, leverage 2. The HARD_MAX_VOLUME
         # ceiling cannot be carried, so the deterministic answer is "smaller",
         # not "override the margin rule".
         decision = size(
@@ -605,7 +609,7 @@ class TestPortfolioConditions:
             entry_price=1.1,
             stop_loss=1.1 - 0.0001,
         )
-        assert decision.permitted_volume <= 0.10
+        assert decision.permitted_volume <= HARD_MAX_VOLUME
         if decision.within_budget:
             assert decision.estimated_margin <= decision.portfolio["margin_limit"]
         else:

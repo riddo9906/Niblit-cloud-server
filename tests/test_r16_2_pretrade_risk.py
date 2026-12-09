@@ -13,6 +13,7 @@ import time
 import pytest
 
 from app.trading.instrument_spec import InstrumentSpec
+from app.trading.mt5_governance import HARD_MAX_POSITIONS, HARD_MAX_VOLUME
 from app.trading.pretrade_risk import (
     REASON_DAILY_LOSS,
     REASON_DRAWDOWN,
@@ -169,30 +170,43 @@ def test_drawdown_limit_reached_is_rejected(engine):
 
 def test_max_positions_is_rejected(engine):
     others = tuple(
-        PositionExposure(symbol=f"GBP{suffix}m", side="long", volume=0.01, entry_price=1.2, quote_currency="USD")
-        for suffix in ("USD", "JPY", "CHF")
+        PositionExposure(symbol=f"GBP{index}m", side="long", volume=0.01, entry_price=1.2, quote_currency="USD")
+        for index in range(HARD_MAX_POSITIONS)
     )
-    permit = engine.evaluate(make_request(open_positions=others), now=NOW)
+    limits = RiskLimits(max_positions=HARD_MAX_POSITIONS)
+    permit = engine.evaluate(make_request(open_positions=others, limits=limits), now=NOW)
     assert permit.reason == REASON_MAX_POSITIONS
 
 
 def test_second_position_in_same_instrument_is_rejected(engine):
     existing = (PositionExposure(symbol="EURUSDm", side="long", volume=0.01, entry_price=1.08,
                                  quote_currency="USD"),)
-    permit = engine.evaluate(make_request(open_positions=existing), now=NOW)
+    limits = RiskLimits(max_positions_per_instrument=HARD_MAX_POSITIONS)
+    permit = engine.evaluate(make_request(open_positions=existing, limits=limits), now=NOW)
     assert permit.reason == REASON_MAX_POSITIONS_INSTRUMENT
 
 
 def test_instrument_volume_limit_is_rejected(engine):
-    limits = RiskLimits(max_positions_per_instrument=2, max_instrument_volume=0.10)
-    existing = (PositionExposure(symbol="EURUSDm", side="long", volume=0.09, entry_price=1.08,
-                                 quote_currency="USD"),)
+    limits = RiskLimits(
+        max_positions_per_instrument=HARD_MAX_POSITIONS + 1,
+        max_instrument_volume=HARD_MAX_VOLUME,
+    )
+    existing = (PositionExposure(
+        symbol="EURUSDm", side="long", volume=HARD_MAX_VOLUME - 0.01,
+        entry_price=1.08, quote_currency="USD",
+    ),)
     permit = engine.evaluate(make_request(volume=0.02, limits=limits, open_positions=existing), now=NOW)
     assert permit.reason == REASON_INSTRUMENT_VOLUME
 
 
 def test_volume_above_configured_maximum_is_rejected(engine):
-    permit = engine.evaluate(make_request(volume=0.50, limits=RiskLimits(max_volume=0.10)), now=NOW)
+    permit = engine.evaluate(
+        make_request(
+            volume=HARD_MAX_VOLUME + 0.01,
+            limits=RiskLimits(max_volume=HARD_MAX_VOLUME),
+        ),
+        now=NOW,
+    )
     assert permit.reason == REASON_VOLUME_ABOVE_MAXIMUM
 
 
@@ -211,9 +225,15 @@ def test_gross_exposure_limit_is_rejected(engine):
 
 
 def test_margin_beyond_equity_is_rejected(engine):
-    limits = RiskLimits(max_gross_notional_fraction=2.0, max_correlated_notional_fraction=2.0,
-                        max_instrument_volume=1.0, max_volume=1.0, max_risk_per_trade_fraction=1.0)
-    permit = engine.evaluate(make_request(volume=0.10, limits=limits), now=NOW)
+    limits = RiskLimits(
+        max_gross_notional_fraction=2.0,
+        max_correlated_notional_fraction=2.0,
+        max_instrument_volume=HARD_MAX_VOLUME,
+        max_volume=HARD_MAX_VOLUME,
+        max_positions=HARD_MAX_POSITIONS,
+        max_risk_per_trade_fraction=1.0,
+    )
+    permit = engine.evaluate(make_request(volume=HARD_MAX_VOLUME, limits=limits), now=NOW)
     # notional 10870 > equity 10000 at 1x leverage
     assert permit.reason == REASON_MARGIN
 

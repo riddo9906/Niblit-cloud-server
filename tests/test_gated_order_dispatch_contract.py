@@ -12,6 +12,7 @@ from app.trading.mt5_official_order_control import (
     preflight_order_check,
 )
 from app.trading.executor_core_client import CoreExecutorClient
+from app.trading.mt5_governance import HARD_MAX_POSITIONS, HARD_MAX_VOLUME
 
 
 def _grant():
@@ -94,24 +95,24 @@ def test_read_only_preflight_is_bounded_and_fails_closed_on_timeout():
 def test_gated_path_refuses_volume_cap_before_broker_send():
     calls = []
     result = gated_order_check_and_send(
-        _broker(calls), {"symbol": "EURUSDm", "volume": 0.11},
+        _broker(calls), {"symbol": "EURUSDm", "volume": HARD_MAX_VOLUME + 0.01},
         core_approved=True, execute_send=True, core_grant=_grant(),
     )
     assert result["dispatched"] is False
     assert result["blocked_reason"] == "operator_cap_max_volume"
-    assert "max_volume=0.10" in result["detail"]
+    assert f"max_volume={HARD_MAX_VOLUME:.2f}" in result["detail"]
     assert calls == []
 
 
 def test_gated_path_refuses_open_position_cap_from_live_snapshot():
     calls = []
     result = gated_order_check_and_send(
-        _broker(calls, positions=[object()]), REQUEST,
+        _broker(calls, positions=[object() for _ in range(HARD_MAX_POSITIONS)]), REQUEST,
         core_approved=True, execute_send=True, core_grant=_grant(),
     )
     assert result["dispatched"] is False
     assert result["blocked_reason"] == "operator_cap_max_positions"
-    assert "max_positions=1" in result["detail"]
+    assert f"max_positions={HARD_MAX_POSITIONS}" in result["detail"]
     assert calls == []
 
 
@@ -125,5 +126,5 @@ def test_gated_path_fails_closed_when_live_position_snapshot_unavailable():
     )
     assert result["dispatched"] is False
     assert result["blocked_reason"] == "operator_cap_max_positions_unverifiable"
-    assert "max_positions=1" in result["detail"]
+    assert f"max_positions={HARD_MAX_POSITIONS}" in result["detail"]
     assert calls == []

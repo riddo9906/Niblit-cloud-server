@@ -378,6 +378,8 @@ def test_sltp_close_builders_gguf_fallback_and_boot_reconcile(tmp_path):
         {"symbol": "ETHUSDm", "consensus": "HOLD", "signals": []},
         endpoint_url="http://127.0.0.1:59999/v1/chat/completions",
         timeout_seconds=0.2,
+        fallback_endpoint_url="http://127.0.0.1:59998/v1/chat/completions",
+        fallback_timeout_seconds=0.2,
     )
     assert gguf_res["advisory_only"] is True
     assert gguf_res["verdict"] == "HOLD"

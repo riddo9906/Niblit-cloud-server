@@ -6,6 +6,7 @@ import pytest
 
 from app.trading import mt5_dispatch as md
 from app.trading.executor_core_client import CoreExecutorClient, CoreExecutorRefused
+from app.trading.mt5_governance import HARD_MAX_POSITIONS, HARD_MAX_VOLUME
 
 
 def _core_grant():
@@ -25,6 +26,7 @@ class FakeMT5:
         self.retcode = retcode
         self.trade_mode = trade_mode
         self.sent: list[dict] = []
+        self.checked: list[dict] = []
         self.selected: list[str] = []
 
     def symbol_info(self, symbol):
@@ -53,6 +55,7 @@ class FakeMT5:
         return []
 
     def order_check(self, request):
+        self.checked.append(dict(request))
         return SimpleNamespace(retcode=0)
 
     def order_send(self, request):
@@ -144,6 +147,7 @@ def test_dispatch_without_core_authority_is_refused_before_broker_call():
     with pytest.raises(md.DispatchRefused) as exc:
         md.dispatch(fake, base_request())
     assert exc.value.code == "core_execution_grant_required"
+    assert fake.checked == []
     assert fake.sent == []
 
 
@@ -166,19 +170,19 @@ def test_dispatch_returns_a_sanitized_result_for_an_allowed_retcode():
 def test_operator_volume_cap_is_enforced():
     fake = FakeMT5()
     with pytest.raises(md.DispatchRefused) as exc:
-        md.precheck(fake, base_request(volume=0.11))
+        md.precheck(fake, base_request(volume=HARD_MAX_VOLUME + 0.01))
     assert exc.value.code == "operator_cap_max_volume"
-    assert "max_volume=0.10" in exc.value.detail
+    assert f"max_volume={HARD_MAX_VOLUME:.2f}" in exc.value.detail
     assert fake.sent == []
 
 
 def test_operator_position_cap_uses_live_broker_state():
     fake = FakeMT5()
-    fake.positions_get = lambda: [object()]
+    fake.positions_get = lambda: [object() for _ in range(HARD_MAX_POSITIONS)]
     with pytest.raises(md.DispatchRefused) as exc:
         md.precheck(fake, base_request())
     assert exc.value.code == "operator_cap_max_positions"
-    assert "max_positions=1" in exc.value.detail
+    assert f"max_positions={HARD_MAX_POSITIONS}" in exc.value.detail
 
 
 def test_unreadable_broker_position_state_fails_closed():
@@ -187,7 +191,7 @@ def test_unreadable_broker_position_state_fails_closed():
     with pytest.raises(md.DispatchRefused) as exc:
         md.precheck(fake, base_request())
     assert exc.value.code == "operator_cap_max_positions_unverifiable"
-    assert "max_positions=1" in exc.value.detail
+    assert f"max_positions={HARD_MAX_POSITIONS}" in exc.value.detail
 
 
 def test_core_grant_cannot_be_forged_from_unverified_response_dicts():

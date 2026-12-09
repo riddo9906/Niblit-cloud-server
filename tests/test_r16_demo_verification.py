@@ -143,12 +143,19 @@ def test_short_core_token_is_refused(monkeypatch):
 
 
 def test_unreachable_core_is_not_verified(monkeypatch):
+    import urllib.error
+
     monkeypatch.setenv(dv.CORE_DESK_URL_ENV, "http://127.0.0.1:9")
     monkeypatch.setenv(dv.CORE_DESK_TOKEN_ENV, "c" * 40)
+
+    def unreachable(*_args, **_kwargs):
+        raise urllib.error.URLError("unreachable")
+
+    monkeypatch.setattr(dv.urllib.request, "urlopen", unreachable)
     result = dv.verify_demo_account()
 
     assert result.verified is False
-    assert result.reason.startswith("core_desk_")
+    assert result.reason == "core_desk_unavailable:URLError"
 
 
 # ── profile diagnostics ────────────────────────────────────────────────────

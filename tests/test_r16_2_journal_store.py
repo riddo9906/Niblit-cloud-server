@@ -12,6 +12,7 @@ import time
 
 import pytest
 
+from app.persistence import journal_store
 from app.persistence.journal_store import JournalError, JournalLocked, JournalStore
 
 
@@ -104,7 +105,10 @@ def test_broken_link_is_detected(store):
     assert report["valid"] is False
 
 
-def test_concurrent_writer_is_locked_out(store):
+def test_concurrent_writer_is_locked_out(store, monkeypatch):
+    # Exercise the live-lock branch deterministically on Windows and POSIX;
+    # OS-specific os.kill(pid, 0) behavior is covered by the platform itself.
+    monkeypatch.setattr(journal_store, "_pid_alive", lambda _pid: True)
     store.lock_path.write_text(json.dumps({"pid": os.getpid(), "at": time.time()}), encoding="utf-8")
     with pytest.raises(JournalLocked):
         store.append("memory.add", {"n": 1})
