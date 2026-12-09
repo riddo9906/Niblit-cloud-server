@@ -7,13 +7,31 @@ call, not only about the dict it returns.
 """
 from types import SimpleNamespace
 
-from app.trading.mt5_official_order_control import gated_order_check_and_send
+from app.trading.mt5_official_order_control import (
+    gated_order_check_and_send,
+    preflight_order_check,
+)
+from app.trading.executor_core_client import CoreExecutorClient
+
+
+def _grant():
+    client = CoreExecutorClient(token="test-cloud-executor-token-" + "x" * 40)
+    client._post = lambda path, body: (
+        {"consumed": True, "approval_id": "apr", "trace_id": "trace"}
+        if path.endswith("/consume") else
+        {"lease_id": "lease", "trace_id": "trace"}
+    )
+    lease = client.acquire(trace_id="trace", owner_identity="test")
+    consumed = client.consume(approval_id="apr", ticket={}, trace_id="trace")
+    return client.execution_grant(consumed, lease, "trace")
 
 REQUEST = {"symbol": "EURUSDm", "volume": 0.01}
 
 
-def _broker(calls):
+def _broker(calls, positions=None):
+    snapshot = [] if positions is None else positions
     return SimpleNamespace(
+        positions_get=lambda: snapshot,
         order_check=lambda req: calls.append("order_check") or SimpleNamespace(retcode=0),
         order_send=lambda req: calls.append("order_send") or SimpleNamespace(retcode=10009),
     )
@@ -22,20 +40,90 @@ def _broker(calls):
 def test_blocked_dispatch_checks_first_and_never_sends():
     calls = []
     result = gated_order_check_and_send(
-        _broker(calls), REQUEST, core_approved=True, execute_send=False
+        _broker(calls), REQUEST, core_approved=True, execute_send=True
+    )
+
+    assert calls == []
+    assert result["dispatched"] is False
+    assert result["blocked_reason"] == "core_approval_and_lease_required"
+
+
+def test_legacy_gated_helper_is_precheck_only_even_with_core_grant():
+    calls = []
+    result = gated_order_check_and_send(
+        _broker(calls), REQUEST, core_approved=True, execute_send=True, core_grant=_grant()
     )
 
     assert calls == ["order_check"]
     assert result["dispatched"] is False
+    assert result["blocked_reason"] == "centralized_cloud_dispatch_required"
     assert "order_send" not in result
 
 
-def test_approved_passing_check_dispatches_after_the_check():
+def test_read_only_preflight_checks_with_no_grant_and_never_sends():
     calls = []
-    result = gated_order_check_and_send(
-        _broker(calls), REQUEST, core_approved=True, execute_send=True
+    result = preflight_order_check(
+        _broker(calls), REQUEST, trace_id="trace-preflight-1", symbol="EURUSDm"
     )
 
-    assert calls == ["order_check", "order_send"]
-    assert result["dispatched"] is True
-    assert result["order_send"]["retcode"] == 10009
+    assert calls == ["order_check"]
+    assert result["preflight"] is True
+    assert result["read_only"] is True
+    assert result["dispatched"] is False
+    assert result["ok"] is True
+    assert result["trace_id"] == "trace-preflight-1"
+    assert result["audit"]["recorded"] is True
+
+
+def test_read_only_preflight_is_bounded_and_fails_closed_on_timeout():
+    import time
+
+    class _SlowBroker:
+        def order_check(self, request):
+            time.sleep(0.5)
+            return SimpleNamespace(retcode=0)
+
+    result = preflight_order_check(
+        _SlowBroker(), REQUEST, trace_id="trace-preflight-slow", timeout_seconds=0.05
+    )
+    assert result["ok"] is False
+    assert result["reason"] == "preflight_timeout"
+    assert result["dispatched"] is False
+
+
+def test_gated_path_refuses_volume_cap_before_broker_send():
+    calls = []
+    result = gated_order_check_and_send(
+        _broker(calls), {"symbol": "EURUSDm", "volume": 0.11},
+        core_approved=True, execute_send=True, core_grant=_grant(),
+    )
+    assert result["dispatched"] is False
+    assert result["blocked_reason"] == "operator_cap_max_volume"
+    assert "max_volume=0.10" in result["detail"]
+    assert calls == []
+
+
+def test_gated_path_refuses_open_position_cap_from_live_snapshot():
+    calls = []
+    result = gated_order_check_and_send(
+        _broker(calls, positions=[object()]), REQUEST,
+        core_approved=True, execute_send=True, core_grant=_grant(),
+    )
+    assert result["dispatched"] is False
+    assert result["blocked_reason"] == "operator_cap_max_positions"
+    assert "max_positions=1" in result["detail"]
+    assert calls == []
+
+
+def test_gated_path_fails_closed_when_live_position_snapshot_unavailable():
+    calls = []
+    # None is distinct from a readable empty position list.
+    broker = _broker(calls)
+    broker.positions_get = lambda: None
+    result = gated_order_check_and_send(
+        broker, REQUEST, core_approved=True, execute_send=True, core_grant=_grant(),
+    )
+    assert result["dispatched"] is False
+    assert result["blocked_reason"] == "operator_cap_max_positions_unverifiable"
+    assert "max_positions=1" in result["detail"]
+    assert calls == []

@@ -327,7 +327,7 @@ def sim_cycle(body: CycleBody) -> dict[str, Any]:
         PretradeBody(
             symbol=body.symbol, side=body.side, volume=body.volume,
             stop_loss=body.stop_loss, quote_to_account_rate=body.quote_to_account_rate,
-            max_positions=3,
+            max_positions=HARD_MAX_POSITIONS,
         ),
         bid=body.entry_bid, ask=body.entry_ask,
     )

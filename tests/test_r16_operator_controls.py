@@ -27,6 +27,7 @@ from app.trading.operator import (
     REASON_VOLUME_INVALID,
 )
 from app.trading.demo_verification import AccountVerification
+from app.trading.mt5_governance import HARD_MAX_POSITIONS, HARD_MAX_VOLUME
 
 NOW = 1_800_000_000.0
 # 12:00 UTC — inside the default test session.
@@ -86,8 +87,8 @@ def _enable(control: OperatorControl, **overrides):
     kwargs = dict(
         verification=_verification(verified_at=NOON_UTC, observed_at=NOON_UTC),
         allowlist=["EURUSD"],
-        max_volume=0.02,
-        max_positions=2,
+        max_volume=min(0.02, HARD_MAX_VOLUME),
+        max_positions=HARD_MAX_POSITIONS,
         max_exposure=0.30,
         session_start_utc=0.0,
         session_end_utc=24.0,
@@ -197,7 +198,7 @@ def test_enable_rejects_an_invalid_volume(volume):
 
 
 def test_enable_rejects_volume_above_the_hard_cap():
-    result = _enable(OperatorControl(), max_volume=0.5)
+    result = _enable(OperatorControl(), max_volume=round(HARD_MAX_VOLUME + 0.01, 4))
     assert result["enabled"] is False
     assert result["reason"] == REASON_VOLUME_INVALID
 
@@ -277,7 +278,8 @@ def test_position_limit_is_respected():
     control = OperatorControl()
     _enable(control)
     decision = control.authorize_submission(
-        intent=_intent(), portfolio=_portfolio(open_positions=2), now=NOON_UTC
+        intent=_intent(), portfolio=_portfolio(open_positions=HARD_MAX_POSITIONS),
+        now=NOON_UTC,
     )
 
     assert decision.allowed is False

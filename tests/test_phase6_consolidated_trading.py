@@ -87,7 +87,8 @@ def test_mt5_sanitization_and_gated_order_control():
     req = build_mt5_market_request(mt5, "ETHUSDm", "buy", 0.01, sl_points=100, tp_points=200)
     res = gated_order_check_and_send(mt5, req, core_approved=False, execute_send=True)
     assert res["dispatched"] is False
-    assert res["order_check"]["retcode"] == 0
+    assert res["blocked_reason"] == "core_approval_and_lease_required"
+    assert "order_check" not in res
     assert res["excluded_position_id"] == "622748453"
     preflight = build_mt5_order_preflight_plan("ETHUSDm", "buy", 0.01, "demo", False, True, raw_positions)
     assert preflight["dispatched"] is False
@@ -173,7 +174,11 @@ def test_live_trading_test_harness():
     assert out["excluded_position_id"] == "622748453"
     assert out["default_backend_mode"] == "paper"
     assert out["preflight_and_gate"]["dispatched"] is False
+    # order_check is a read-only preflight, so it runs without a Core grant.
+    assert out["preflight_and_gate"]["preflight"] is True
     assert out["preflight_and_gate"]["order_check"]["retcode"] == 0
+    # The send gate is separate and refuses without the grant.
+    assert out["preflight_and_gate"]["gate"]["blocked_reason"] == "core_approval_and_lease_required"
 
 
 def test_session_3h_adaptive_controller():
@@ -318,7 +323,8 @@ def test_official_volume_and_margin_preflight_guard():
         execute_send=True,
     )
     assert blocked_send["dispatched"] is False
-    assert blocked_send["blocked_reason"] == "order_check_failed"
+    assert blocked_send["blocked_reason"] == "core_approval_and_lease_required"
+    assert "order_check" not in blocked_send
 
     # 4. Screen symbols: EURUSDm passes preflight while ETHUSDm & BTCUSDm are rejected
     screened = screen_affordable_symbols(mt5, ["ETHUSDm", "BTCUSDm", "EURUSDm"], requested_volume=0.01)

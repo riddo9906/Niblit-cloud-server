@@ -93,6 +93,11 @@ def test_probe_filters_protected_position_and_runs_non_dispatched_preflight() ->
     assert fake.check_called is True
     assert fake.send_called is False
     assert out["order_check_preflight"]["dispatched"] is False
+    # Read-only preflight: no grant, no order, and an audit line naming the trace.
+    assert out["order_check_preflight"]["preflight"] is True
+    assert out["order_check_preflight"]["trace_id"]
+    assert out["order_check_preflight"]["ok"] is True
+    assert out["order_check_preflight"]["audit"]["recorded"] is True
     assert out["session_cycle"]["loss_cut_decisions"][0]["action"] == "CLOSE_EARLY_MINIMIZE_LOSS"
 
 

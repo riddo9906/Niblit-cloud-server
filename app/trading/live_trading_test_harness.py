@@ -8,6 +8,7 @@ from app.trading.adaptive_gguf_engine import MicroLotPolicy, recommend_adaptive_
 from app.trading.mt5_official_order_control import (
     build_mt5_market_request,
     gated_order_check_and_send,
+    preflight_order_check,
 )
 
 from app.trading.mt5_governance import (  # single governance source
@@ -29,6 +30,7 @@ def run_guarded_live_test_preflight(
     core_approved: bool = False,
     execute_live_send: bool = False,
     active_tickets: List[str] | None = None,
+    trace_id: str = "",
 ) -> Dict[str, Any]:
     """Run pre-trade validation (order_check) for a 0.01-lot test trade without bypassing Core approval."""
     tickets = [str(t) for t in (active_tickets or []) if str(t) != PROTECTED_POSITION_ID]
@@ -47,12 +49,22 @@ def run_guarded_live_test_preflight(
         sl_points=sl_points,
         tp_points=tp_points,
     )
+    # The read-only preflight needs no grant; the send gate below still does.
+    preflight = preflight_order_check(
+        mt5_module, request, trace_id=trace_id, symbol=symbol
+    )
     execution_result = gated_order_check_and_send(
         mt5_module=mt5_module,
         request=request,
         core_approved=bool(core_approved),
         execute_send=bool(execute_live_send),
     )
+    execution_result = {
+        **preflight,
+        "gate": execution_result,
+        "dispatched": False,
+        "order_sent": False,
+    }
     return {
         "symbol": symbol,
         "side": side,

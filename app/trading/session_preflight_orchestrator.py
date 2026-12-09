@@ -4,15 +4,16 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from app.trading.mt5_live_session_runner import (
-    probe_sanitized_mt5_terminal,
-    run_guarded_session_order_cycle,
-)
+from app.trading.mt5_live_session_runner import probe_sanitized_mt5_terminal
 from app.trading.session_3h_adaptive_controller import (
     ThreeHourSessionState,
     evaluate_session_cycle,
 )
 
+from app.trading.mt5_official_order_control import (
+    build_mt5_market_request,
+    preflight_order_check,
+)
 from app.trading.mt5_governance import (  # single governance source
     DEFAULT_TRADING_BACKEND,
     PROTECTED_POSITION_ID,
@@ -29,8 +30,11 @@ def run_non_dispatched_preflight_and_cycle(
     pattern_adverse_shift: bool = False,
     regime_confidence: float = 0.65,
     spread_ratio: float = 1.0,
+    trace_id: str = "",
+    sl_points: int = 120,
+    tp_points: int = 180,
 ) -> Dict[str, Any]:
-    """Run sanitized terminal probe, adaptive session cycle, and order_check with dispatched=False."""
+    """Run sanitized terminal probe, adaptive session cycle, and read-only order_check."""
     probe = probe_sanitized_mt5_terminal(mt5_module)
     effective_signals: Dict[str, Any] = dict(market_signals or {})
     effective_signals.setdefault("pattern_adverse_shift", bool(pattern_adverse_shift))
@@ -44,13 +48,18 @@ def run_non_dispatched_preflight_and_cycle(
         market_signals=effective_signals,
         core_approved=False,
     )
-    order_check_only = run_guarded_session_order_cycle(
+    # order_check reads margin and symbol rules; it is not a mutation, so this
+    # preflight needs no Core grant and can never reach order_send.
+    request = build_mt5_market_request(
         mt5_module=mt5_module,
-        session_state=session_state,
         symbol=symbol,
         side=side,
-        core_approved=False,
-        execute_live_send=False,
+        volume=session_state.lot_size,
+        sl_points=sl_points,
+        tp_points=tp_points,
+    )
+    order_check_only = preflight_order_check(
+        mt5_module, request, trace_id=trace_id, symbol=symbol
     )
     return {
         "backend_default": DEFAULT_TRADING_BACKEND,
