@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+import uuid
 from typing import Any, Dict, Optional
 
 from app.trading.mt5_governance import (  # single governance source
@@ -9,6 +11,9 @@ from app.trading.mt5_governance import (  # single governance source
     PROTECTED_POSITION_ID,
 )
 MQL5_COMMENT_MAX = 25
+
+#: A read-only preflight may not hang the caller on an unresponsive terminal.
+PREFLIGHT_TIMEOUT_SECONDS = 5.0
 
 
 def _bounded_comment(comment: str, max_len: int = MQL5_COMMENT_MAX) -> str:
@@ -113,18 +118,31 @@ def gated_order_check_and_send(
     request: Dict[str, Any],
     core_approved: bool = False,
     execute_send: bool = False,
-    core_approval_id: str | None = None,
-    core_lease_id: str | None = None,
-    trace_id: str | None = None,
+    core_grant: Any = None,
 ) -> Dict[str, Any]:
-    """Send only when this invocation carries both Core authority receipts."""
-    if not (core_approved and execute_send and core_approval_id and core_lease_id and trace_id):
+    """Send only when this invocation carries the verified Core execution grant."""
+    from app.trading.executor_core_client import is_core_execution_grant
+
+    if not (core_approved and execute_send and is_core_execution_grant(core_grant)):
         return {
             "dispatched": False,
             "backend_default": DEFAULT_TRADING_BACKEND,
             "excluded_position_id": PROTECTED_POSITION_ID,
             "core_approved": bool(core_approved),
             "blocked_reason": "core_approval_and_lease_required",
+        }
+    trace_id = core_grant.trace_id
+    from app.trading.mt5_dispatch import DispatchRefused, enforce_operator_caps
+    try:
+        enforce_operator_caps(mt5_module, request)
+    except DispatchRefused as exc:
+        return {
+            "dispatched": False,
+            "backend_default": DEFAULT_TRADING_BACKEND,
+            "excluded_position_id": PROTECTED_POSITION_ID,
+            "core_approved": bool(core_approved),
+            "blocked_reason": exc.code,
+            "detail": exc.detail,
             "trace_id": trace_id,
         }
     check_dict = _to_result_dict(mt5_module.order_check(request))
@@ -141,15 +159,107 @@ def gated_order_check_and_send(
             "trace_id": trace_id,
         }
 
-    send_dict = _to_result_dict(mt5_module.order_send(request))
+    # This legacy helper is precheck-only. Broker submission is centralized
+    # in mt5_dispatch.dispatch so no second Cloud path can reach order_send.
     return {
-        "dispatched": True,
+        "dispatched": False,
         "backend_default": DEFAULT_TRADING_BACKEND,
         "excluded_position_id": PROTECTED_POSITION_ID,
         "core_approved": True,
+        "core_approval_id": core_grant.approval_id,
+        "core_lease_id": core_grant.lease_id,
+        "trace_id": trace_id,
         "order_check": check_dict,
-        "order_send": send_dict,
+        "blocked_reason": "centralized_cloud_dispatch_required",
     }
+
+
+def _record_preflight_audit(
+    *, actor: str, trace: str, target: str, payload: Dict[str, Any]
+) -> Dict[str, Any]:
+    """Write one audit line that names the trace and says this was a preflight."""
+    import json
+
+    from app.trading.governed_workflows import ActionScope, get_governed_workflow_engine
+
+    try:
+        entry = get_governed_workflow_engine()._record_audit(
+            actor=actor,
+            action=ActionScope.TRADING_DEMO_PREFLIGHT,
+            scope=f"demo:{target[:32]}",
+            approval_reference=None,
+            result=str(payload.get("reason") or "preflight_refused"),
+            correlation_id=trace,
+            detail=json.dumps(
+                {
+                    "preflight": True,
+                    "order_sent": False,
+                    "order_check_retcode": (payload.get("order_check") or {}).get("retcode"),
+                },
+                sort_keys=True,
+            ),
+        )
+        return {"recorded": True, "entry_hash": entry.get("entry_hash"), "trace_id": trace}
+    except Exception as exc:  # best effort: a preflight must not fail on audit I/O
+        return {"recorded": False, "error": str(exc), "trace_id": trace}
+
+
+def preflight_order_check(
+    mt5_module: Any,
+    request: Dict[str, Any],
+    *,
+    trace_id: str = "",
+    symbol: Optional[str] = None,
+    timeout_seconds: float = PREFLIGHT_TIMEOUT_SECONDS,
+    actor: str = "cloud-preflight",
+) -> Dict[str, Any]:
+    """Read broker margin and symbol rules without a Core grant or an order.
+
+    ``order_check`` is not a mutation: it reads the account's margin and the
+    symbol's trade rules and changes nothing. This path therefore requires no
+    Core execution grant. It never calls ``order_send``, it is bounded by
+    ``timeout_seconds``, and it writes an audit line that says ``preflight`` and
+    carries the trace id.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+    from concurrent.futures import TimeoutError as FutureTimeout
+
+    trace = str(trace_id or "").strip() or "preflight-" + uuid.uuid4().hex
+    target = str(symbol or request.get("symbol") or "")
+    started = time.monotonic()
+    pool = ThreadPoolExecutor(max_workers=1)
+    try:
+        result = pool.submit(mt5_module.order_check, dict(request)).result(
+            timeout=max(0.1, float(timeout_seconds))
+        )
+    except FutureTimeout:
+        payload: Dict[str, Any] = {
+            "preflight": True, "read_only": True, "trace_id": trace, "symbol": target,
+            "dispatched": False, "ok": False, "reason": "preflight_timeout",
+            "order_check": None,
+        }
+    except Exception as exc:
+        payload = {
+            "preflight": True, "read_only": True, "trace_id": trace, "symbol": target,
+            "dispatched": False, "ok": False, "reason": "preflight_unavailable",
+            "order_check": None, "detail": str(exc),
+        }
+    else:
+        check = _to_result_dict(result)
+        retcode = int(check.get("retcode", -1))
+        payload = {
+            "preflight": True, "read_only": True, "trace_id": trace, "symbol": target,
+            "dispatched": False, "ok": retcode == 0,
+            "reason": "preflight_ok" if retcode == 0 else "preflight_refused",
+            "order_check": check,
+        }
+    finally:
+        pool.shutdown(wait=False)
+    payload["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    payload["audit"] = _record_preflight_audit(
+        actor=actor, trace=trace, target=target, payload=payload
+    )
+    return payload
 
 
 def validate_symbol_volume_and_margin(
@@ -300,14 +410,20 @@ def build_mt5_close_position_request(
     deviation: int = 20,
     magic: int = 879101,
     comment: str = "niblit_early_loss_cut",
+    trace_id: str = "",
 ) -> Dict[str, Any]:
     """Build official TRADE_ACTION_DEAL opposite-side close request, excluding 622748453.
 
     The comment is bounded to MQL5_COMMENT_MAX (25 chars) to prevent
-    MQL5 error: comment too long.
+    MQL5 error: comment too long. A trace_id, when given, replaces the static
+    comment with the same `nbl:` prefix the opening order carried, and is
+    echoed on the returned request so the close can be joined to its open.
     """
     if str(position_ticket) == PROTECTED_POSITION_ID:
         raise ValueError(f"Protected position {PROTECTED_POSITION_ID} cannot be closed")
+    trace = str(trace_id or "").strip()
+    if trace:
+        comment = "nbl:" + trace[:24]
     comment = _bounded_comment(comment)
     tick = mt5_module.symbol_info_tick(symbol)
     if tick is None:
@@ -319,7 +435,7 @@ def build_mt5_close_position_request(
         else getattr(mt5_module, "ORDER_TYPE_BUY", 0)
     )
     price = float(tick.bid if is_long_pos else tick.ask)
-    return {
+    request = {
         "action": getattr(mt5_module, "TRADE_ACTION_DEAL", 1),
         "symbol": symbol,
         "volume": float(volume),
@@ -332,3 +448,8 @@ def build_mt5_close_position_request(
         "type_time": getattr(mt5_module, "ORDER_TIME_GTC", 0),
         "type_filling": getattr(mt5_module, "ORDER_FILLING_IOC", 1),
     }
+    if trace:
+        # Provenance for the caller; stripped before the broker request is sent
+        # because MqlTradeRequest has no trace field.
+        request["trace_id"] = trace
+    return request

@@ -190,10 +190,11 @@ def enforce_operator_caps(mt5: Any, request: Mapping[str, Any]) -> dict[str, Any
             "current_open_positions": open_count, "requested_volume": requested}
 
 
-def precheck(mt5: Any, request: Mapping[str, Any]) -> bool:
+def precheck(mt5: Any, request: Mapping[str, Any], *,
+             built_request: Mapping[str, Any] | None = None) -> bool:
     """Build and broker-validate the request without sending it."""
     enforce_operator_caps(mt5, request)
-    built = build_order_request(mt5, request)
+    built = dict(built_request) if built_request is not None else build_order_request(mt5, request)
     result = mt5.order_check(built)
     if result is None:
         raise DispatchRefused("order_check_unavailable", "the terminal returned no check result")
@@ -202,16 +203,16 @@ def precheck(mt5: Any, request: Mapping[str, Any]) -> bool:
     return True
 
 
-def dispatch(mt5: Any, request: Mapping[str, Any], *, core_approval_id: str | None = None,
-             core_lease_id: str | None = None, trace_id: str | None = None) -> dict[str, Any]:
-    """Send only when the same invocation carries Core consumption and lease receipts."""
-    _require(bool(core_approval_id), "core_approval_required",
-             "order_send requires a Core-consumed approval id")
-    _require(bool(core_lease_id), "core_execution_lease_required",
-             "order_send requires a Core execution lease id")
-    _require(bool(trace_id), "trace_id_required", "the caller-supplied trace_id is required")
-    precheck(mt5, request)
-    built = build_order_request(mt5, request)
+def dispatch(mt5: Any, request: Mapping[str, Any], *, core_grant: Any = None,
+             built_request: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Send only with an opaque grant created after Core consumption and lease acquisition."""
+    from app.trading.executor_core_client import is_core_execution_grant
+
+    _require(is_core_execution_grant(core_grant), "core_execution_grant_required",
+             "order_send requires a verified Core-consumed approval and active Core lease")
+    trace_id = core_grant.trace_id
+    precheck(mt5, request, built_request=built_request)
+    built = dict(built_request) if built_request is not None else build_order_request(mt5, request)
     built["comment"] = "nbl:" + str(trace_id)[:24]
     result = mt5.order_send(built)
     if result is None:
@@ -219,8 +220,8 @@ def dispatch(mt5: Any, request: Mapping[str, Any], *, core_approval_id: str | No
     retcode = int(getattr(result, "retcode", -1))
     payload: dict[str, Any] = {
         "trace_id": str(trace_id),
-        "core_approval_id": str(core_approval_id),
-        "core_lease_id": str(core_lease_id),
+        "core_approval_id": core_grant.approval_id,
+        "core_lease_id": core_grant.lease_id,
         "broker_request": dict(built),
         "retcode": retcode,
         "order": getattr(result, "order", None),

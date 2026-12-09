@@ -97,6 +97,8 @@ class ActionScope(str, Enum):
     SERVICE_RESTART = "service.restart"
     MCP_EXTERNAL_VERIFY = "mcp.external.verify"
     TRADING_DEMO_DISPATCH = "trading.demo.dispatch"
+    TRADING_DEMO_PREFLIGHT = "trading.demo.preflight"
+    TRADING_DEMO_FLATTEN = "trading.demo.flatten"
     TRADING_LIVE_DISPATCH = "trading.live.dispatch"
     DESKTOP_SCREENSHOT_CAPTURE = "desktop.screenshot.capture"
 
@@ -407,6 +409,8 @@ class GovernedWorkflowEngine:
         }
 
     def _consume_approval(self, approval: ApprovalRecord) -> bool:
+        if approval.action in {ActionScope.TRADING_DEMO_DISPATCH, ActionScope.TRADING_LIVE_DISPATCH}:
+            raise RuntimeError("broker approvals are consumed only by Niblit Core")
         if not approval.single_use:
             return True
         if approval.consumed:
@@ -444,6 +448,8 @@ class GovernedWorkflowEngine:
         binding: Optional[Dict[str, Any]] = None,
         now: Optional[datetime] = None,
     ) -> ApprovalRecord:
+        if action in {ActionScope.TRADING_DEMO_DISPATCH, ActionScope.TRADING_LIVE_DISPATCH}:
+            raise RuntimeError("broker approvals are issued only by Niblit Core")
         ts = now or datetime.now(timezone.utc)
         rec = ApprovalRecord(
             approval_id=f"apr_{uuid.uuid4().hex[:12]}",
@@ -673,6 +679,8 @@ class GovernedWorkflowEngine:
         reconcile_fn: Callable[[str], Dict[str, Any]],
         now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
+        if environment in {"demo", "live"}:
+            raise RuntimeError("Cloud-local broker dispatch is disabled; Niblit Core owns approval consumption and leases")
         ts = now or datetime.now(timezone.utc)
         corr_id = f"corr_{uuid.uuid4().hex[:12]}"
         expected_action = (
