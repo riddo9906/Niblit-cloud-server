@@ -52,7 +52,7 @@ class MockMT5Module:
         return _Info
 
 
-def test_ledger_unknown_scope_resilience(tmp_path) -> None:
+def test_legacy_unknown_scope_cannot_restore_cloud_local_demo_dispatch(tmp_path) -> None:
     db_path = tmp_path / "governed_ledger_demo.sqlite3"
     con = sqlite3.connect(str(db_path))
     cur = con.cursor()
@@ -74,37 +74,18 @@ def test_ledger_unknown_scope_resilience(tmp_path) -> None:
 
     engine = GovernedWorkflowEngine(storage_path=str(db_path))
     assert engine is not None
-
-    try:
-        rejected = engine.execute_order_dispatch(
-            actor="test",
-            environment="demo",
-            approval_id="apr_new_dispatch",
-            order_request={"symbol": "ETHUSDm", "volume": 0.01},
-            precheck_fn=lambda _request: True,
-            dispatch_fn=lambda _request: {"dispatched": True},
-            reconcile_fn=lambda correlation_id: {"executed": True, "correlation_id": correlation_id},
-            now=datetime.datetime(2026, 1, 15),
-        )
-        assert True, "No AttributeError raised for fresh approval"
-    except AttributeError as e:
-        pytest.fail(f"AttributeError raised (the bug we're testing for): {e}")
-
-    rejected2 = engine.execute_order_dispatch(
-        actor="test",
-        environment="demo",
-        approval_id="apr_legacy_unknown",
-        order_request={"symbol": "ETHUSDm", "volume": 0.01},
-        precheck_fn=lambda _request: True,
-        dispatch_fn=lambda _request: pytest.fail("a legacy approval must never dispatch"),
-        reconcile_fn=lambda correlation_id: {"executed": False, "correlation_id": correlation_id},
-        now=datetime.datetime(2026, 1, 15),
-    )
-    assert rejected2["dispatched"] is False, "Legacy unknown approval must not dispatch"
-    assert rejected2["receipt"]["result"] == "rejected_missing_or_mismatched_approval", (
-        "Expected rejected_missing_or_mismatched_approval, got %s" % rejected2["receipt"]["result"]
-    )
-
+    for approval_id in ("apr_new_dispatch", "apr_legacy_unknown"):
+        with pytest.raises(RuntimeError, match="Cloud-local broker dispatch is disabled"):
+            engine.execute_order_dispatch(
+                actor="test",
+                environment="demo",
+                approval_id=approval_id,
+                order_request={"symbol": "ETHUSDm", "volume": 0.01},
+                precheck_fn=lambda _request: True,
+                dispatch_fn=lambda _request: pytest.fail("Cloud-local demo dispatch must remain disabled"),
+                reconcile_fn=lambda correlation_id: {"executed": False, "correlation_id": correlation_id},
+                now=datetime.datetime(2026, 1, 15),
+            )
     chain_result = engine.verify_audit_chain()
     assert chain_result["valid"] is True, "Audit chain invalid: %s" % chain_result
 

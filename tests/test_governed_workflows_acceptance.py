@@ -82,100 +82,29 @@ def test_external_token_and_restart_and_mcp_diagnosis():
     assert probe["diagnosis"]["category"] == "tunnel_or_origin_connection_closed"
 
 
-def test_demo_and_live_order_dispatch_separation_and_timeout_reconcile():
+def test_cloud_local_trading_authority_is_disabled():
     engine = GovernedWorkflowEngine()
-    now = datetime(2026, 12, 2, 6, 0, tzinfo=timezone.utc)
-    order = {"symbol": "ETHUSDm", "side": "BUY", "volume": 0.01, "request_id": "req-1"}
+    order = {"symbol": "ETHUSDm", "side": "BUY", "volume": 0.01}
+    broker_calls = []
 
-    # Demo dispatch rejected without demo approval
-    no_apr = engine.execute_order_dispatch(
-        actor="strategy",
-        environment="demo",
-        approval_id=None,
-        order_request=order,
-        precheck_fn=lambda _: True,
-        dispatch_fn=lambda _: {"retcode": 10009},
-        reconcile_fn=lambda _: {"executed": False},
-        now=now,
-    )
-    assert no_apr["dispatched"] is False
-    assert no_apr["backend_default"] == "paper"
-    assert no_apr["excluded_position_id"] == PROTECTED_POSITION_ID
-
-    # Demo approval cannot authorize live dispatch
-    demo_apr = engine.issue_approval(
-        action=ActionScope.TRADING_DEMO_DISPATCH,
-        scope="Demo order dispatch",
-        environment="demo",
-        approver="operator",
-        binding=order,
-        now=now,
-    )
-    cross_env = engine.execute_order_dispatch(
-        actor="strategy",
-        environment="live",
-        approval_id=demo_apr.approval_id,
-        order_request=order,
-        precheck_fn=lambda _: True,
-        dispatch_fn=lambda _: {"retcode": 10009},
-        reconcile_fn=lambda _: {"executed": False},
-        now=now,
-    )
-    assert cross_env["dispatched"] is False
-
-    # Protected position 622748453 always rejected
-    prot_res = engine.execute_order_dispatch(
-        actor="strategy",
-        environment="live",
-        approval_id=demo_apr.approval_id,
-        order_request={"position_id": PROTECTED_POSITION_ID, "symbol": "XAUUSDm"},
-        precheck_fn=lambda _: True,
-        dispatch_fn=lambda _: {"retcode": 10009},
-        reconcile_fn=lambda _: {"executed": False},
-        now=now,
-    )
-    assert prot_res["dispatched"] is False
-    assert prot_res["receipt"]["result"] == "rejected_protected_position"
-
-    # Live approval + timeout reconciles before retry and is single-use
-    live_apr = engine.issue_approval(
-        action=ActionScope.TRADING_LIVE_DISPATCH,
-        scope="Live order dispatch",
-        environment="live",
-        approver="operator",
-        ttl_seconds=60,
-        binding=order,
-        now=now,
-    )
-
-    def _timeout_dispatch(_):
-        raise TimeoutError("broker_timeout")
-
-    timeout_res = engine.execute_order_dispatch(
-        actor="strategy",
-        environment="live",
-        approval_id=live_apr.approval_id,
-        order_request=order,
-        precheck_fn=lambda _: True,
-        dispatch_fn=_timeout_dispatch,
-        reconcile_fn=lambda corr_id: {"executed": True, "status": "filled", "corr_id": corr_id},
-        now=now,
-    )
-    assert timeout_res["dispatched"] is True
-    assert timeout_res["receipt"]["result"] == "reconciled_after_timeout"
-
-    # Reusing single-use approval fails
-    replay = engine.execute_order_dispatch(
-        actor="strategy",
-        environment="live",
-        approval_id=live_apr.approval_id,
-        order_request=order,
-        precheck_fn=lambda _: True,
-        dispatch_fn=lambda _: {"retcode": 10009},
-        reconcile_fn=lambda _: {"executed": False},
-        now=now + timedelta(seconds=5),
-    )
-    assert replay["dispatched"] is False
+    for environment in ("demo", "live"):
+        with pytest.raises(RuntimeError, match="Niblit Core"):
+            engine.execute_order_dispatch(
+                actor="strategy", environment=environment, approval_id=None,
+                order_request=order, precheck_fn=lambda _: True,
+                dispatch_fn=lambda req: broker_calls.append(req) or {"retcode": 10009},
+                reconcile_fn=lambda _: {"executed": False},
+            )
+    for action, environment in (
+        (ActionScope.TRADING_DEMO_DISPATCH, "demo"),
+        (ActionScope.TRADING_LIVE_DISPATCH, "live"),
+    ):
+        with pytest.raises(RuntimeError, match="Niblit Core"):
+            engine.issue_approval(
+                action=action, scope="Broker dispatch", environment=environment,
+                approver="operator", binding=order,
+            )
+    assert broker_calls == []
 
 
 def test_screenshot_capture_approval_and_expiry():
@@ -357,14 +286,8 @@ def test_fastapi_router_governed_endpoints_wired(monkeypatch):
             "order_request": {"symbol": "ETHUSDm", "volume": 0.01},
         },
     )
-    assert r_disp.status_code == 200
-    assert r_disp.json()["dispatched"] is False
-    assert r_disp.json()["receipt"]["result"] == "rejected_missing_or_mismatched_approval"
-
-    r_audit = client.get("/trading/governed/audit")
-    assert r_audit.status_code == 200
-    assert r_audit.json()["count"] >= 1
-    assert r_audit.json()["excluded_position_id"] == PROTECTED_POSITION_ID
+    assert r_disp.status_code == 403
+    assert r_disp.json()["detail"]["code"] == "demo_only_executor"
 
 
 def test_intraday_cognition_engine_and_fastapi_cycle():

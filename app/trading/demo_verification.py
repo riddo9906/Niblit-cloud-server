@@ -1,10 +1,10 @@
 """R16 Phase C/D — Core demo-session verification for Cloud.
 
-Cloud never talks to MetaTrader and never reads a broker profile: the demo
-session belongs to Niblit Core, which owns the pinned SSH gateway, the account
-binding and the guard. Cloud therefore asks Core, and treats Core's answer as
-untrusted input that must satisfy the full demo contract before any operator
-control may be enabled.
+Cloud's governed demo executor uses an in-process MetaTrader5 connector attached
+to its dedicated portable terminal. This module does not initialize MetaTrader:
+it asks Core for demo-account evidence and validates that response as untrusted
+input before any operator control may be enabled. Core remains the authority for
+the account evidence contract, approval consumption and execution lease.
 
 Two failure modes are refused here:
 

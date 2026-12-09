@@ -230,26 +230,18 @@ def test_audit_receipts_redact_bearer_and_key_value_credential_forms():
 
 def test_issued_approval_object_and_nested_binding_are_detached():
     engine = GovernedWorkflowEngine()
-    binding = {"order": {"symbol": "ETHUSDm", "volume": 0.01}}
+    binding = {"plan": {"service": "niblit-core", "port": 8801}}
     approval = engine.issue_approval(
-        action=ActionScope.TRADING_DEMO_DISPATCH,
-        scope="demo-order",
-        environment="demo",
+        action=ActionScope.SERVICE_RESTART,
+        scope="service-restart",
+        environment="infra",
         approver="operator",
         binding=binding,
     )
-    binding["order"]["volume"] = 99
-    approval.binding["order"]["volume"] = 88
-    result = engine.execute_order_dispatch(
-        actor="test",
-        environment="demo",
-        approval_id=approval.approval_id,
-        order_request={"order": {"symbol": "ETHUSDm", "volume": 0.01}},
-        precheck_fn=lambda _request: True,
-        dispatch_fn=lambda _request: {"ok": True},
-        reconcile_fn=lambda _correlation_id: {"executed": False},
-    )
-    assert result["dispatched"] is True
+    binding["plan"]["port"] = 1
+    approval.binding["plan"]["port"] = 2
+    stored = engine._approvals[approval.approval_id]
+    assert stored.binding["plan"]["port"] == 8801
 
 
 def _expected_restart_snapshot():

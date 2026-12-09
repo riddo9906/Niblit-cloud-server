@@ -155,7 +155,7 @@ def run_intraday_cognition_and_execution_cycle(
     actor: str = "intraday-cognition-engine",
     llm_advisor_fn: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Execute full intraday pipeline: pattern cognition -> GGUF team -> 3h risk -> governed dispatch."""
+    """Run intraday pattern cognition, GGUF team and 3h risk; broker dispatch is Core-only."""
     safe_backend = backend_mode if backend_mode in {"paper", "demo", "live"} else "paper"
 
     tf_signals: List[Dict[str, Any]] = []

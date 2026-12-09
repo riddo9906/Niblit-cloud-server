@@ -139,8 +139,8 @@ def test_approval_refuses_the_protected_ticket(state_file, monkeypatch, no_demo_
         "/trading/governed/approval",
         json={"environment": "demo", "order_request": {"position_id": "622748453"}},
     )
-    assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "protected_position"
+    assert response.status_code == 410
+    assert response.json()["detail"]["code"] == "approval_issuance_moved_to_core"
 
 
 def test_approval_refuses_an_unverified_demo_account(
@@ -151,18 +151,16 @@ def test_approval_refuses_an_unverified_demo_account(
         "/trading/governed/approval",
         json={"environment": "demo", "order_request": {"symbol": "ETHUSDm"}},
     )
-    assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "demo_not_verified"
+    assert response.status_code == 410
+    assert response.json()["detail"]["code"] == "approval_issuance_moved_to_core"
 
 
 def test_dispatch_without_approval_never_dispatches(state_file, monkeypatch):
     monkeypatch.setenv(security.SERVICE_TOKEN_ENV, TOKEN)
     response = _client().post(
         "/trading/governed/dispatch",
-        json={"environment": "demo", "order_request": {"symbol": "ETHUSDm"}},
+        json={"environment": "demo", "approval_id": "apr_missing", "trace_id": "trace-missing",
+              "order_request": {"symbol": "ETHUSDm"}},
     )
-    assert response.status_code == 200
-    body = response.json()
-    assert body["dispatched"] is False
-    assert body["backend_default"] == "paper"
-    assert body["excluded_position_id"] == "622748453"
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "core_executor_service_token_unconfigured"

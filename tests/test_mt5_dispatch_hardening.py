@@ -5,6 +5,19 @@ from types import SimpleNamespace
 import pytest
 
 from app.trading import mt5_dispatch as md
+from app.trading.executor_core_client import CoreExecutorClient, CoreExecutorRefused
+
+
+def _core_grant():
+    client = CoreExecutorClient(token="test-cloud-executor-token-" + "x" * 40)
+    client._post = lambda path, body: (
+        {"consumed": True, "approval_id": "core-approved", "trace_id": "trace-1"}
+        if path.endswith("/consume") else
+        {"lease_id": "core-lease", "trace_id": "trace-1"}
+    )
+    lease = client.acquire(trace_id="trace-1", owner_identity="test")
+    consumed = client.consume(approval_id="core-approved", ticket={}, trace_id="trace-1")
+    return client.execution_grant(consumed, lease, "trace-1")
 
 
 class FakeMT5:
@@ -130,22 +143,18 @@ def test_dispatch_without_core_authority_is_refused_before_broker_call():
     fake = FakeMT5()
     with pytest.raises(md.DispatchRefused) as exc:
         md.dispatch(fake, base_request())
-    assert exc.value.code == "core_approval_required"
+    assert exc.value.code == "core_execution_grant_required"
     assert fake.sent == []
 
 
 def test_dispatch_reports_a_refused_retcode():
     with pytest.raises(md.DispatchRefused) as exc:
-        md.dispatch(FakeMT5(retcode=10016), base_request(),
-                    core_approval_id="core-approved", core_lease_id="core-lease",
-                    trace_id="trace-1")
+        md.dispatch(FakeMT5(retcode=10016), base_request(), core_grant=_core_grant())
     assert exc.value.code == "order_send_refused:10016"
 
 
 def test_dispatch_returns_a_sanitized_result_for_an_allowed_retcode():
-    result = md.dispatch(FakeMT5(retcode=10009), base_request(),
-                         core_approval_id="core-approved", core_lease_id="core-lease",
-                         trace_id="trace-1")
+    result = md.dispatch(FakeMT5(retcode=10009), base_request(), core_grant=_core_grant())
     assert result["ok"] is True
     assert result["retcode"] == 10009
     assert result["order"] == 11
@@ -179,3 +188,13 @@ def test_unreadable_broker_position_state_fails_closed():
         md.precheck(fake, base_request())
     assert exc.value.code == "operator_cap_max_positions_unverifiable"
     assert "max_positions=1" in exc.value.detail
+
+
+def test_core_grant_cannot_be_forged_from_unverified_response_dicts():
+    client = CoreExecutorClient(token="test-cloud-executor-token-" + "x" * 40)
+    with pytest.raises(CoreExecutorRefused, match="core_execution_grant_invalid"):
+        client.execution_grant(
+            {"consumed": True, "approval_id": "fake", "trace_id": "trace"},
+            {"lease_id": "fake-lease", "trace_id": "trace"},
+            "trace",
+        )

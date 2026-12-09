@@ -28,6 +28,7 @@ RESERVED_BROKER_POSITION = 622748453
 PROTECTED_POSITION_ID = str(RESERVED_BROKER_POSITION)
 
 #: Operator hard ceilings. The operator may tighten these, never exceed them.
+# Sole operator-cap source of truth. The disabled edge task's legacy CLI cap is non-authoritative.
 HARD_MAX_VOLUME = 0.10
 HARD_MAX_POSITIONS = 1
 DEFAULT_MAX_VOLUME = 0.01
