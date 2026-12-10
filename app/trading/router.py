@@ -36,31 +36,107 @@ _CONTROL = [Depends(require_trading_control_access)]
 router = APIRouter(prefix="/trading", tags=["trading"])
 
 
+def _bars_error(exc: Any) -> HTTPException:
+    """Uniform refusal for "the observer could not give bars"."""
+    return HTTPException(
+        status_code=503,
+        detail={
+            "code": exc.code,
+            "detail": exc.detail,
+            "near_matches": list(exc.near_matches),
+            "source": "mt5_observer",
+        },
+    )
+
+
 @router.get("/market/state", dependencies=_READ)
-def get_market_state(symbol: str | None = None) -> dict[str, Any]:
+def get_market_state(
+    symbol: str | None = None, timeframe: str = "1h", refresh: bool = False
+) -> dict[str, Any]:
+    """Market state derived from the bars Cloud already holds.
+
+    The bars come from the observer terminal's read-only path. ``spread`` is
+    read from the symbol's own information (points × point size) and stays null
+    when the terminal gives none. With no symbol, the last derived state of
+    every tracked symbol is returned.
+    """
     from .market_intelligence import get_market_intelligence
+    from .mt5_observer_bars import ObserverBarsError, get_snapshot
+
     engine = get_market_intelligence()
-    if symbol:
-        state = engine.get_latest_state(symbol)
-        if state is None:
-            raise HTTPException(status_code=404, detail=f"No market state for {symbol}")
-        return state.to_dict()
-    return {s: st.to_dict() for s, st in engine.get_all_states().items()}
+    if not symbol:
+        return {s: st.to_dict() for s, st in engine.get_all_states().items()}
+    try:
+        snapshot, meta = get_snapshot(symbol, timeframe, refresh=refresh)
+    except ObserverBarsError as exc:
+        raise _bars_error(exc) from exc
+    payload = engine.analyze(snapshot).to_dict()
+    quote = meta.get("quote")
+    payload.update({
+        "timeframe": snapshot.timeframe,
+        "source": "mt5_observer",
+        "stale": bool(meta["stale"]),
+        "age_seconds": meta["age_seconds"],
+        # Raw symbol information behind the price spread, null when absent.
+        "spread_points": quote["spread_points"] if quote else None,
+        "point": quote["point"] if quote else None,
+        "digits": quote["digits"] if quote else None,
+    })
+    return payload
+
+
+@router.get("/market/symbols", dependencies=_READ)
+def get_market_symbols(search: str = "", limit: int = 200) -> dict[str, Any]:
+    """List the observer terminal's symbols. Read-only, no orders."""
+    from .mt5_observer_bars import ObserverBarsError, list_symbols
+
+    try:
+        return list_symbols(search=search, limit=limit)
+    except ObserverBarsError as exc:
+        raise _bars_error(exc) from exc
 
 
 @router.get("/market/snapshot", dependencies=_READ)
-def get_market_snapshot(symbol: str, timeframe: str = "1h") -> dict[str, Any]:
-    from .market_adapter import get_market_data_adapter
-    adapter = get_market_data_adapter()
-    snapshot = adapter.get_snapshot(symbol, timeframe)
-    if snapshot is None:
-        raise HTTPException(status_code=404, detail=f"No snapshot for {symbol}/{timeframe}")
+def get_market_snapshot(
+    symbol: str, timeframe: str = "1h", bars: int = 200, refresh: bool = False
+) -> dict[str, Any]:
+    """Market snapshot with the closed bars themselves, not only a count.
+
+    Bars are cached per (symbol, timeframe) for 60 seconds; ``refresh=true``
+    bypasses the cache. The forming bar is never served. When another reader
+    holds the terminal, cached bars are returned with ``"stale": true``; with
+    no cache the answer is a 503 that lists near-matching terminal symbols.
+    """
+    from .mt5_observer_bars import (
+        DEFAULT_BAR_COUNT, ObserverBarsError, bars_payload, get_snapshot,
+    )
+
+    try:
+        snapshot, meta = get_snapshot(
+            symbol, timeframe, bars or DEFAULT_BAR_COUNT, refresh=refresh
+        )
+    except ObserverBarsError as exc:
+        raise _bars_error(exc) from exc
+    # The cache may hold more bars than this caller asked for.
+    wanted = int(bars or DEFAULT_BAR_COUNT)
+    payload_bars = bars_payload(snapshot)[-wanted:]
+    # The spread comes from the symbol's own information (points × point size),
+    # read in the same terminal attachment as the bars. No order book, no fake 0.
+    quote = meta.get("quote")
+    spread = quote["spread_price"] if quote else None
     return {
         "symbol": snapshot.symbol,
         "timeframe": snapshot.timeframe,
-        "candles": len(snapshot.candles),
+        "source": "mt5_observer",
+        "stale": bool(meta["stale"]),
+        "age_seconds": meta["age_seconds"],
+        "candles": len(payload_bars),
+        "bars": payload_bars,
         "latest_price": snapshot.latest_price,
-        "spread": snapshot.bid_ask_spread,
+        "spread": spread,
+        "spread_points": quote["spread_points"] if quote else None,
+        "point": quote["point"] if quote else None,
+        "digits": quote["digits"] if quote else None,
         "atr": snapshot.atr,
         "volatility": snapshot.realized_volatility,
         "timestamp": snapshot.timestamp,
@@ -590,7 +666,10 @@ def governed_order_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
     import math
 
     from .executor_core_client import CoreExecutorClient, CoreExecutorRefused
+    from .executor_view import ExecutorViewError, mcs_base_url, require_matching_evidence
     from .governed_workflows import ActionScope, get_governed_workflow_engine
+    from .repeat_guard import RepeatGuardConfigError, RepeatGuardRefused, check_repeat
+
     from .mt5_dispatch import (
         DispatchRefused, build_order_request, dispatch as mt5_send,
         enforce_operator_caps, precheck as mt5_precheck,
@@ -606,16 +685,7 @@ def governed_order_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
         raise HTTPException(status_code=403, detail={"code": "demo_only_executor"})
     if not approval_id or not trace_id or not order_request:
         raise HTTPException(status_code=422, detail={"code": "core_approval_and_trace_required"})
-
-    try:
-        client = CoreExecutorClient()
-    except CoreExecutorRefused as exc:
-        raise HTTPException(status_code=503, detail={"code": str(exc)}) from exc
-    lease = None
-    mt5 = None
-    consumed = None
-    terminal_identity = None
-    lease_released = False
+    # MCS evidence is mandatory for this path: no fresh view, no order.
     engine = get_governed_workflow_engine()
 
     def receipt(result: str, reason: str, detail: dict[str, Any] | None = None) -> bool:
@@ -631,6 +701,67 @@ def governed_order_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
         except Exception:
             logger.exception("Cloud execution receipt append failed for trace_id=%s", trace_id)
             return False
+
+    try:
+        # Only orders this executor had accepted for this exact broker symbol,
+        # inside the window, count. A request or a refusal writes no dispatched
+        # row, and the close leg is a different action, so neither counts.
+        check_repeat(str(order_request.get("symbol") or ""))
+    except RepeatGuardConfigError as exc:
+        # A loosening setting is an invalid configuration: refuse, and keep the
+        # evidence that no terminal was touched.
+        mismatch_detail = {**exc.to_dict(), "broker_calls": 0, "terminal_attached": False}
+        receipt("refused", exc.code, mismatch_detail)
+        raise HTTPException(status_code=409, detail=mismatch_detail) from exc
+    except RepeatGuardRefused as exc:
+
+        logger.warning(
+            "Cloud executor repeat refused code=%s trace_id=%s symbol=%s "
+            "window_seconds=%s count=%s earliest_order_ticket=%s "
+            "terminal_attached=false broker_calls=0",
+            exc.code, trace_id, exc.symbol, exc.window_seconds, exc.count,
+            exc.earliest_order_ticket,
+        )
+        repeat_detail = {**exc.to_dict(), "broker_calls": 0, "terminal_attached": False}
+        receipt("refused", exc.code, repeat_detail)
+        raise HTTPException(status_code=409, detail=repeat_detail) from exc
+
+    try:
+        client = CoreExecutorClient()
+    except CoreExecutorRefused as exc:
+        raise HTTPException(status_code=503, detail={"code": str(exc)}) from exc
+    lease = None
+    mt5 = None
+    consumed = None
+    terminal_identity = None
+    lease_released = False
+
+    timeframe = str(payload.get("timeframe") or "").strip() or "1h"
+    try:
+        # The executor reads the view itself, before the terminal is touched.
+        # No terminal call and no broker call happens above this line.
+        mcs_view = require_matching_evidence(
+            approval_id=approval_id,
+            action_digest_value=str(payload.get("action_digest") or ""),
+            trace_id=trace_id,
+            symbol=str(order_request.get("symbol") or ""),
+            timeframe=timeframe,
+        )
+    except ExecutorViewError as exc:
+        logger.warning(
+            "Cloud executor view refused code=%s trace_id=%s symbol=%s "
+            "terminal_attached=false broker_calls=0",
+            exc.code, trace_id, order_request.get("symbol"),
+        )
+        receipt("refused", exc.code, {
+            "trace_id": trace_id, "broker_calls": 0,
+            "mcs_base_url": mcs_base_url(),
+        })
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "detail": exc.detail,
+                    "broker_calls": 0, "mcs_base_url": mcs_base_url()},
+        ) from exc
 
     try:
         import MetaTrader5 as mt5_module  # type: ignore
@@ -699,6 +830,15 @@ def governed_order_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
             positions = None
         result = {
             "trace_id": trace_id,
+            "mcs_trace_id": mcs_view["mcs_trace_id"],
+            "mcs_correlation_id": mcs_view["mcs_correlation_id"],
+            "cloud_trace_id": trace_id,
+            "mcs_symbol": mcs_view["symbol"],
+            "as_of_bar_close": mcs_view["as_of_bar_close"],
+            "invalidation_price": mcs_view["invalidation_price"],
+            "confidence_band": mcs_view["confidence_band"],
+            "mcs_base_url": mcs_view["mcs_base_url"],
+            "mcs_timeframe": timeframe,
             "approval_consumption": consumed,
             "execution_lease_id": lease["lease_id"],
             "executor_identity": terminal_identity["identity"],
@@ -776,6 +916,13 @@ def governed_position_flatten(payload: dict[str, Any]) -> dict[str, Any]:
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail={"code": "position_ticket_required"}) from exc
 
+    from .executor_view import read_view_best_effort
+
+    timeframe = str(payload.get("timeframe") or "1m").strip() or "1m"
+    # Record what the market view said at close time, but never let it refuse a
+    # close: a missing, stale or unmapped view is written down, not enforced.
+    close_view = read_view_best_effort(symbol, timeframe, timeout=5.0)
+
     try:
         client = CoreExecutorClient()
     except CoreExecutorRefused as exc:
@@ -788,7 +935,8 @@ def governed_position_flatten(payload: dict[str, Any]) -> dict[str, Any]:
 
     def receipt(result: str, reason: str, detail: dict[str, Any] | None = None) -> bool:
         try:
-            receipt_detail = {"reason": reason, **(detail or {})}
+            receipt_detail = {"reason": reason, "mcs_close_view": close_view,
+                              **(detail or {})}
             engine._record_audit(
                 actor=actor, action=ActionScope.TRADING_DEMO_FLATTEN,
                 scope=f"demo:{symbol[:32]}", approval_reference=approval_id,
@@ -1129,6 +1277,51 @@ def governed_trading_mode_set(payload: dict[str, Any], request: Request) -> dict
         "excluded_position_id": PROTECTED_POSITION_ID,
         "capabilities": _mode_capabilities(),
     }
+
+
+@router.post("/governed/evidence", dependencies=_CONTROL)
+def governed_bind_view_evidence(payload: dict[str, Any]) -> dict[str, Any]:
+    """Read one fresh MCS view and bind it to a Core approval.
+
+    The returned ``action_digest`` joins Core's approval binding digest with the
+    ticket, ``as_of_bar_close``, the invalidation price and the confidence band.
+    The dispatch route recomputes it from a second read and refuses when any of
+    those values has changed.
+    """
+    from .executor_view import ExecutorViewError, mcs_base_url, record_approval_evidence
+
+    approval_id = str(payload.get("approval_id") or "").strip()
+    binding_digest = str(payload.get("binding_digest") or "").strip()
+    trace_id = str(payload.get("trace_id") or "").strip()
+    ticket = payload.get("ticket")
+    if not approval_id or not binding_digest or not trace_id or not isinstance(ticket, dict):
+        raise HTTPException(
+            status_code=422,
+            detail={"code": "executor_view_evidence_required",
+                    "detail": "approval_id, binding_digest, trace_id and ticket are required"},
+        )
+    symbol = str(payload.get("symbol") or ticket.get("symbol") or "").strip()
+    timeframe = str(payload.get("timeframe") or "").strip() or "1h"
+    try:
+        return record_approval_evidence(
+            approval_id=approval_id,
+            binding_digest=binding_digest,
+            trace_id=trace_id,
+            symbol=symbol,
+            timeframe=timeframe,
+            ticket=ticket,
+        )
+    except ExecutorViewError as exc:
+        logger.warning(
+            "Cloud executor view refused code=%s trace_id=%s symbol=%s "
+            "terminal_attached=false broker_calls=0",
+            exc.code, trace_id, symbol,
+        )
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"code": exc.code, "detail": exc.detail,
+                    "broker_calls": 0, "mcs_base_url": mcs_base_url()},
+        ) from exc
 
 
 @router.post("/governed/approval", dependencies=_CONTROL)
