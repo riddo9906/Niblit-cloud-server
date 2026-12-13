@@ -186,7 +186,14 @@ def test_flatten_route_records_the_receipt_against_the_trace(monkeypatch):
     import app.trading.router as router_module
     from app.trading.governed_workflows import GovernedWorkflowEngine
 
-    engine = GovernedWorkflowEngine()
+    class _Engine:
+        def __init__(self):
+            self._audit_log: list = []
+
+        def _record_audit(self, **kwargs):
+            self._audit_log.append(kwargs)
+
+    engine = _Engine()
     monkeypatch.setattr(governed_workflows, "_GOVERNED_ENGINE", engine)
 
     fake_mt5 = _FakeMT5()
@@ -260,3 +267,68 @@ def test_flatten_is_a_separate_route_and_fails_closed_without_approval():
     assert response.status_code == 422
     assert response.json()["detail"]["code"] == "core_approval_and_trace_required"
     assert "/trading/governed/flatten" in {route.path for route in trading_router.routes}
+
+
+@pytest.mark.parametrize("close_view", [
+    {"available": True, "mcs_trace_id": "mcs-view-1",
+     "mcs_correlation_id": None, "as_of_bar_close": 123.0, "fresh": True},
+    {"available": False, "reason": "mcs_unreachable:ConnectError"},
+])
+def test_flatten_records_the_close_view_without_refusing(monkeypatch, close_view):
+    """A close records the view it saw. It never refuses because of the view."""
+    import json
+    import sys
+
+    import app.trading.executor_core_client as core_client_module
+    import app.trading.executor_view as executor_view_module
+    import app.trading.governed_workflows as governed_workflows
+    import app.trading.mt5_executor_terminal as terminal_module
+    import app.trading.mt5_flatten as flatten_module
+    import app.trading.router as router_module
+
+    receipts: list[dict] = []
+
+    class _Engine:
+        def _record_audit(self, **kwargs):
+            receipts.append(kwargs)
+
+    monkeypatch.setattr(governed_workflows, "get_governed_workflow_engine", lambda: _Engine())
+    monkeypatch.setattr(executor_view_module, "read_view_best_effort",
+                        lambda *_a, **_k: dict(close_view))
+
+    fake_mt5 = _FakeMT5()
+    fake_mt5.initialize = lambda *a, **k: True
+    monkeypatch.setitem(sys.modules, "MetaTrader5", fake_mt5)
+    monkeypatch.setattr(terminal_module, "initialize_executor_terminal",
+                        lambda mt5: {"identity": "desk-proof"})
+
+    real_client = core_client_module.CoreExecutorClient(
+        token="test-cloud-executor-token-" + "x" * 40
+    )
+
+    def fake_post(path, body):
+        if path.endswith("/consume"):
+            return {"consumed": True, "approval_id": "apr", "trace_id": body["trace_id"]}
+        if path.endswith("/leases/acquire"):
+            return {"lease_id": "lease", "trace_id": body["trace_id"]}
+        return {"released": True}
+
+    real_client._post = fake_post
+    monkeypatch.setattr(core_client_module, "CoreExecutorClient", lambda: real_client)
+    monkeypatch.setattr(
+        flatten_module, "dispatch_flatten",
+        lambda mt5, **kwargs: {"trace_id": kwargs["trace_id"], "closed": True,
+                               "position_state": "flat",
+                               "positions_after_flatten": [],
+                               "broker_response": {"retcode": 10009}},
+    )
+
+    result = router_module.governed_position_flatten({
+        "actor": "operator-1", "approval_id": "apr-1", "trace_id": TRACE,
+        "environment": "demo", "symbol": "ETHUSDm", "position_ticket": 910001,
+        "position_type": 0, "volume": 0.01, "timeframe": "1m",
+    })
+
+    assert result["closed"] is True
+    detail = json.loads(receipts[-1]["detail"])
+    assert detail["mcs_close_view"] == close_view

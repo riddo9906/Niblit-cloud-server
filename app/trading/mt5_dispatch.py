@@ -134,6 +134,24 @@ def build_order_request(mt5: Any, request: Mapping[str, Any]) -> dict[str, Any]:
     stops_level = float(getattr(info, "trade_stops_level", 0) or 0) * point
     spread = max(0.0, float(tick.ask) - float(tick.bid))
 
+    deviation = request.get("deviation")
+    deviation = int(_as_float(deviation, "deviation_invalid")) if deviation not in (None, "") else 20
+    _require(0 < deviation <= MAX_DEVIATION_POINTS, "deviation_out_of_range", f"0 < deviation <= {MAX_DEVIATION_POINTS}")
+
+    # An operator may pin the exact price the approval binds. It is accepted
+    # only inside the order's own deviation of the live tick; the broker still
+    # applies that deviation, so a stale price cannot slip through.
+    pinned_price = request.get("price")
+    if pinned_price not in (None, ""):
+        pinned = _as_float(pinned_price, "order_price_invalid")
+        _require(pinned > 0, "order_price_invalid", "price must be positive")
+        _require(
+            abs(pinned - price) <= deviation * point,
+            "order_price_out_of_range",
+            f"the pinned price is more than {deviation} points from the tick",
+        )
+        price = pinned
+
     stop_loss = request.get("stop_loss")
     take_profit = request.get("take_profit")
     stop_loss = _as_float(stop_loss, "stop_loss_invalid") if stop_loss not in (None, "") else 0.0
@@ -148,10 +166,6 @@ def build_order_request(mt5: Any, request: Mapping[str, Any]) -> dict[str, Any]:
         distance = (take_profit - price) if side == "buy" else (price - take_profit)
         _require(distance > 0, "take_profit_wrong_side", "a target must be on the winning side")
         _require(distance >= minimum_distance, "take_profit_too_close", f"minimum distance is {minimum_distance}")
-
-    deviation = request.get("deviation")
-    deviation = int(_as_float(deviation, "deviation_invalid")) if deviation not in (None, "") else 20
-    _require(0 < deviation <= MAX_DEVIATION_POINTS, "deviation_out_of_range", f"0 < deviation <= {MAX_DEVIATION_POINTS}")
 
     return {
         "action": TRADE_ACTION_DEAL,

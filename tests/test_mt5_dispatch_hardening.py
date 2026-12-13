@@ -94,6 +94,17 @@ def test_builds_a_broker_request_from_terminal_state():
     assert built["comment"] == "niblit-governed"
 
 
+def test_pinned_price_inside_deviation_is_used():
+    built = md.build_order_request(FakeMT5(), base_request(price=2500.20))
+    assert built["price"] == 2500.20
+
+
+def test_pinned_price_outside_deviation_is_refused():
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.build_order_request(FakeMT5(), base_request(price=2501.00))
+    assert exc.value.code == "order_price_out_of_range"
+
+
 def test_protected_ticket_is_refused_before_the_terminal():
     with pytest.raises(md.DispatchRefused) as exc:
         md.build_order_request(FakeMT5(), base_request(position_id="622748453"))
