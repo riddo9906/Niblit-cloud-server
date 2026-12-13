@@ -128,7 +128,12 @@ class MarketIntelligenceEngine:
         candles = snapshot.candles
 
         if len(candles) < 20:
-            state = MarketState(symbol=symbol, regime="insufficient_data")
+            state = MarketState(
+                symbol=symbol,
+                regime="insufficient_data",
+                last_close=candles[-1].close if candles else None,
+                bar_count=len(candles),
+            )
             self._store_state(state)
             return state
 
@@ -166,8 +171,10 @@ class MarketIntelligenceEngine:
 
         # ── Volatility ─────────────────────────────────────────────────────
         atr = _compute_atr(candles)
-        if atr is not None and snapshot.vwap is not None and snapshot.vwap > 0:
-            vol_ratio = atr / snapshot.vwap
+        # Reference price: VWAP when the source gives one, else the last close.
+        reference = snapshot.vwap if (snapshot.vwap or 0) > 0 else (closes[-1] if closes else None)
+        if atr is not None and reference and reference > 0:
+            vol_ratio = atr / reference
             if vol_ratio < 0.01:
                 volatility = "low"
             elif vol_ratio < 0.03:
@@ -269,6 +276,10 @@ class MarketIntelligenceEngine:
             structural_break=structural_break,
             confidence=min(1.0, max(0.0, confidence)),
             market_bias=bias,
+            atr=atr,
+            spread=snapshot.bid_ask_spread if snapshot.bid_ask_spread > 0 else None,
+            last_close=closes[-1],
+            bar_count=len(candles),
             timestamp=time.time(),
         )
         self._store_state(state)

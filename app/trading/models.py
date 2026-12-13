@@ -92,6 +92,12 @@ class MarketState:
     trend_exhaustion: bool = False
     confidence: float = 0.5
     market_bias: str = "neutral"     # Long, Short, Neutral
+    # Derived from the bars Cloud already holds. ``spread`` stays None unless
+    # the source gives a spread; it is never estimated.
+    atr: float | None = None
+    spread: float | None = None
+    last_close: float | None = None
+    bar_count: int = 0
     timestamp: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
@@ -117,6 +123,10 @@ class MarketState:
             "trend_exhaustion": self.trend_exhaustion,
             "confidence": round(self.confidence, 4),
             "market_bias": self.market_bias,
+            "atr": self.atr,
+            "spread": self.spread,
+            "last_close": self.last_close,
+            "bar_count": self.bar_count,
             "timestamp": self.timestamp,
         }
 

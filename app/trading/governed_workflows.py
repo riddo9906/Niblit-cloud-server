@@ -488,7 +488,9 @@ class GovernedWorkflowEngine:
             "timestamp": (now or datetime.now(timezone.utc)).isoformat(),
             "result": _safe_audit_text(result),
             "correlation_id": _safe_audit_text(correlation_id),
-            "detail": _safe_audit_text(detail or ""),
+            # The dispatch receipt carries the MCS evidence, so it needs room
+            # for the trace id, bar close, invalidation, band and broker fill.
+            "detail": _safe_audit_text(detail or "", limit=4096),
         }
         if self._ledger is not None:
             stored = self._ledger.append_audit(entry)
