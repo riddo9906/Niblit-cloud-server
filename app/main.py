@@ -23,6 +23,34 @@ from app.agent_team import route_task, check_delegation_allowed  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
+
+def _bind_service_token_file() -> None:
+    """One source for the service token: the file, or nothing at all.
+
+    When ``NIBLIT_SERVICE_TOKEN_FILE`` is set, the file is authoritative. A
+    token typed into the environment that disagrees with it is a configuration
+    error, so the process refuses to start instead of failing at dispatch time.
+    """
+    path = (os.getenv("NIBLIT_SERVICE_TOKEN_FILE") or "").strip()
+    if not path:
+        return
+    try:
+        expected = open(path, "r", encoding="utf-8").read().strip()
+    except OSError as exc:
+        raise RuntimeError(f"NIBLIT_SERVICE_TOKEN_FILE cannot be read: {exc}") from exc
+    if len(expected) < 32:
+        raise RuntimeError("NIBLIT_SERVICE_TOKEN_FILE holds no usable service token")
+    supplied = (os.getenv("NIBLIT_TRADING_SERVICE_TOKEN") or "").strip()
+    if supplied and supplied != expected:
+        raise RuntimeError(
+            "NIBLIT_TRADING_SERVICE_TOKEN disagrees with NIBLIT_SERVICE_TOKEN_FILE; "
+            "refusing to start with two different service identities"
+        )
+    os.environ["NIBLIT_TRADING_SERVICE_TOKEN"] = expected
+
+
+_bind_service_token_file()
+
 def _try_import(module_path: str) -> Any:
     try:
         import importlib
@@ -418,6 +446,11 @@ class ModelManager:
             "last_context_usage_ratio": 0.0,
         }
         self._lock = threading.Lock()
+        # Models served by an already-running OpenAI-compatible llama-server.
+        # Cloud does not own that process, so it is tracked separately from the
+        # in-process GGUF engines.
+        self._external_models: dict[str, dict[str, Any]] = {}
+        self._external_engines: dict[str, Any] = {}
         logger.info(
             "ModelManager initialized: models=%s default=%s n_ctx=%d n_threads=%d",
             list(model_map.keys()),
@@ -425,6 +458,49 @@ class ModelManager:
             self._n_ctx,
             self._n_threads,
         )
+
+    def register_external_model(
+        self, model_id: str, base_url: str, *, server_model_name: str = "",
+        make_default: bool = True,
+    ) -> None:
+        """Register a model served by an external OpenAI-compatible server.
+
+        The base URL is the provider contract: it is never written into this
+        module, and no process is started here.
+        """
+        model_id = str(model_id or "").strip()
+        base_url = str(base_url or "").strip().rstrip("/")
+        if not model_id or not base_url:
+            raise ValueError("model_id and base_url are required")
+        with self._lock:
+            self._model_map[model_id] = ""
+            self._external_models[model_id] = {
+                "base_url": base_url,
+                "server_model_name": str(server_model_name or "").strip() or model_id,
+            }
+            if make_default and not self._default_model:
+                self._default_model = model_id
+        logger.info("Registered external inference model %s at %s", model_id, base_url)
+
+    def is_external_model(self, model_id: str) -> bool:
+        with self._lock:
+            return model_id in self._external_models
+
+    def _external_engine(self, model_id: str) -> Any:
+        from app.external_openai_engine import ExternalOpenAIEngine
+
+        with self._lock:
+            engine = self._external_engines.get(model_id)
+            if engine is not None:
+                return engine
+            spec = self._external_models[model_id]
+            engine = ExternalOpenAIEngine(
+                base_url=spec["base_url"],
+                model_name=spec["server_model_name"],
+                request_timeout=float(os.getenv("NIBLIT_LLAMA_SERVER_TIMEOUT", "120")),
+            )
+            self._external_engines[model_id] = engine
+            return engine
 
     def get_default_model_info(self) -> dict[str, str]:
         with self._lock:
@@ -589,6 +665,23 @@ class ModelManager:
         # every cold-engine request (the "inference hang").
         ctx_limit = self.model_context_limit(model_id)
         runtime_options = self.runtime_options_for_model(model_id)
+        if self.is_external_model(model_id):
+            engine = self._external_engine(model_id)
+            plan = self._prepare_inference(
+                messages=messages, max_tokens=max_tokens, model_id=model_id, tools=tools,
+            )
+            try:
+                result = engine.chat(
+                    messages=plan["messages"], temperature=temperature,
+                    max_tokens=plan["effective_max_tokens"], tools=tools,
+                    tool_choice=tool_choice, response_format=response_format,
+                )
+            except (RuntimeError, ValueError, MemoryError) as exc:
+                logger.error("External inference error for model %s: %s", model_id, exc)
+                raise HTTPException(status_code=503, detail=str(exc)) from exc
+            with self._lock:
+                self._stats["requests_total"] += 1
+            return result
         with self._lock:
             if model_id not in self._engines:
                 self._engines[model_id] = self._engine_type(model_id)(
@@ -786,6 +879,43 @@ def _build_chat_response(model_id: str, result: ModelEngineResult) -> dict[str, 
     return payload
 
 
+def _register_configured_external_model(manager: Any, config: Any) -> None:
+    """Register the configured external llama-server, if one is configured.
+
+    ``LLAMA_CPP_SERVER_URL`` is the provider contract: Cloud does not start the
+    process and does not know its host from code. It asks that server which
+    model id it serves, so the registered model matches the real runtime. A
+    server that cannot be read is an error, never a silent empty registry.
+    """
+    base_url = str(getattr(config, "llama_cpp_server_url", "") or "").strip()
+    if not base_url:
+        return
+    model_id = str(getattr(config, "default_model_id", "") or "").strip() or "llama.cpp/default"
+    server_model = ""
+    try:
+        import httpx
+
+        with httpx.Client(timeout=3.0, trust_env=False) as client:
+            listing = client.get(base_url.rstrip("/") + "/v1/models")
+        if listing.status_code == 200:
+            entries = (listing.json() or {}).get("data") or []
+            if entries:
+                server_model = str(entries[0].get("id") or "")
+    except Exception as exc:
+        raise RuntimeError(
+            f"LLAMA_CPP_SERVER_URL {base_url!r} did not answer /v1/models: {exc}"
+        ) from exc
+    if not server_model:
+        raise RuntimeError(
+            f"LLAMA_CPP_SERVER_URL {base_url!r} listed no model; refusing to register an empty provider"
+        )
+    manager.register_external_model(model_id, base_url, server_model_name=server_model)
+    logger.info(
+        "External inference registered: model=%s server_model=%s base_url=%s",
+        model_id, server_model, base_url,
+    )
+
+
 def create_app(model_manager: Any | None = None, config: Any | None = None) -> FastAPI:
     if config is None:
         config = _get_config()
@@ -795,6 +925,7 @@ def create_app(model_manager: Any | None = None, config: Any | None = None) -> F
         models = config.model_map
         default_model = config.default_model
         _manager = ModelManager(models, default_model, config=config)
+    _register_configured_external_model(_manager, config)
     models = {entry["id"]: "" for entry in _manager.list_models()}
     _model_registry = _try_import_model_registry()
 
