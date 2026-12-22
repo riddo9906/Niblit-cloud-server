@@ -26,6 +26,27 @@ def test_unavailable_14b_does_not_claim_readiness_or_fallback(monkeypatch):
     assert exc.value.status_code==503
 
 
+def test_unknown_model_message_lists_only_available_models(monkeypatch):
+    monkeypatch.setattr("app.sidecar_gguf.sidecar_ready", lambda: False)
+    manager=ModelManager({"qwen2.5-coder-3b":"small.gguf",
+                          "qwen2.5-coder-14b":"large.gguf"}, "qwen2.5-coder-3b")
+    with pytest.raises(HTTPException) as exc:
+        manager.resolve_model_id("not-a-model",None)
+    assert exc.value.status_code==404
+    assert "Available models: qwen2.5-coder-3b" in exc.value.detail
+    assert "qwen2.5-coder-14b" not in exc.value.detail
+
+
+def test_unknown_model_message_lists_14b_when_sidecar_is_ready(monkeypatch):
+    monkeypatch.setattr("app.sidecar_gguf.sidecar_ready", lambda: True)
+    manager=ModelManager({"qwen2.5-coder-3b":"small.gguf",
+                          "qwen2.5-coder-14b":"large.gguf"}, "qwen2.5-coder-3b")
+    with pytest.raises(HTTPException) as exc:
+        manager.resolve_model_id("not-a-model",None)
+    assert exc.value.status_code==404
+    assert "qwen2.5-coder-14b" in exc.value.detail
+
+
 def test_sidecar_url_rejects_network_addresses(monkeypatch):
     for url in ("http://0.0.0.0:8967", "https://127.0.0.1:8967",
                 "http://evil.example:8967", "http://127.0.0.1:5200",

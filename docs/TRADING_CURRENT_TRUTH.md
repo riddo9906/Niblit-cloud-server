@@ -39,9 +39,12 @@ before it touches a terminal.
 
 **The market view service has its own port.** Cloud reads it on
 `127.0.0.1:8798`, moved from `8797` on 2026-12-09. Port `8797` is reserved for
-the Local Model MCP. The `8798` service reports `503` on `/health` because its
-model registry is empty, while `/mcs/health` is ready and llama.cpp is healthy.
-Its state lives in the process and is lost on restart.
+the Local Model MCP. On `8798`, `/health` and `/mcs/health` share one readiness
+check of the selected read-only market source and return the same status; both
+return `503` with `market_source_unavailable` when that source is unreachable.
+MCS state lives in the process and is lost on restart. Cloud runs its own
+managed llama-server inference on `8791`; external llama.cpp on `8766` is for
+the Local Model MCP.
 
 ## Which terminal the executor uses
 

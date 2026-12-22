@@ -154,8 +154,14 @@ def build_order_request(mt5: Any, request: Mapping[str, Any]) -> dict[str, Any]:
 
     stop_loss = request.get("stop_loss")
     take_profit = request.get("take_profit")
-    stop_loss = _as_float(stop_loss, "stop_loss_invalid") if stop_loss not in (None, "") else 0.0
-    take_profit = _as_float(take_profit, "take_profit_invalid") if take_profit not in (None, "") else 0.0
+    _require(stop_loss not in (None, ""), "stop_loss_required",
+             "every order must carry a stop loss")
+    _require(take_profit not in (None, ""), "take_profit_required",
+             "every order must carry a take profit")
+    stop_loss = _as_float(stop_loss, "stop_loss_invalid")
+    take_profit = _as_float(take_profit, "take_profit_invalid")
+    _require(stop_loss > 0, "stop_loss_invalid", "stop loss must be a positive price")
+    _require(take_profit > 0, "take_profit_invalid", "take profit must be a positive price")
 
     minimum_distance = max(stops_level, spread * 1.5)
     if stop_loss:
@@ -218,11 +224,19 @@ def precheck(mt5: Any, request: Mapping[str, Any], *,
 
 
 def dispatch(mt5: Any, request: Mapping[str, Any], *, core_grant: Any = None,
-             built_request: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Send only with an opaque grant created after Core consumption and lease acquisition."""
-    from app.trading.executor_core_client import is_core_execution_grant
+             built_request: Mapping[str, Any] | None = None,
+             mutation: str = "demo.order.submit") -> dict[str, Any]:
+    """Send only with a valid, non-expired Core grant for this exact mutation and trace."""
+    from app.trading.executor_core_client import core_execution_grant_error
 
-    _require(is_core_execution_grant(core_grant), "core_execution_grant_required",
+    mutation_value = str(mutation or "demo.order.submit")
+    if mutation_value not in {"demo.order.submit", "live.order.submit"}:
+        raise DispatchRefused("mutation_not_allowlisted", "this dispatch mutation is not allowed")
+    trace_id = str(getattr(core_grant, "trace_id", "") or "")
+    grant_error = core_execution_grant_error(
+        core_grant, trace_id=trace_id, mutation=mutation_value,
+    )
+    _require(not grant_error, grant_error or "core_execution_grant_required",
              "order_send requires a verified Core-consumed approval and active Core lease")
     trace_id = core_grant.trace_id
     precheck(mt5, request, built_request=built_request)

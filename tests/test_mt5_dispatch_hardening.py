@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -9,15 +11,35 @@ from app.trading.executor_core_client import CoreExecutorClient, CoreExecutorRef
 from app.trading.mt5_governance import HARD_MAX_POSITIONS, HARD_MAX_VOLUME
 
 
-def _core_grant():
+def _core_grant(mutation: str = "demo.order.submit"):
     client = CoreExecutorClient(token="test-cloud-executor-token-" + "x" * 40)
-    client._post = lambda path, body: (
-        {"consumed": True, "approval_id": "core-approved", "trace_id": "trace-1"}
-        if path.endswith("/consume") else
-        {"lease_id": "core-lease", "trace_id": "trace-1"}
+    expiry = time.time() + 60
+    binding = "a" * 64
+
+    def fake_post(path, body):
+        if path.endswith("/consume"):
+            return {
+                "consumed": True, "approval_id": "core-approved",
+                "trace_id": "trace-1", "lease_id": body["lease_id"],
+                "lease_consumed": True, "mutation": mutation,
+                "binding_digest": binding, "lease_expires_at": expiry,
+            }
+        return {
+            "lease_id": "core-lease", "approval_id": "core-approved",
+            "trace_id": "trace-1", "mutation": mutation,
+            "owner_identity": "test", "binding_digest": binding,
+            "expires_at": expiry,
+        }
+
+    client._post = fake_post
+    lease = client.acquire(
+        trace_id="trace-1", owner_identity="test", approval_id="core-approved",
+        mutation=mutation,
     )
-    lease = client.acquire(trace_id="trace-1", owner_identity="test")
-    consumed = client.consume(approval_id="core-approved", ticket={}, trace_id="trace-1")
+    consumed = client.consume(
+        approval_id="core-approved", ticket={}, trace_id="trace-1",
+        lease_id="core-lease", owner_identity="test", mutation=mutation,
+    )
     return client.execution_grant(consumed, lease, "trace-1")
 
 
@@ -89,9 +111,33 @@ def test_builds_a_broker_request_from_terminal_state():
     assert built["volume"] == 0.02
     assert built["type"] == md.ORDER_TYPE_BUY
     assert built["price"] == 2500.10
+    assert built["sl"] == 2490.00
+    assert built["tp"] == 2520.00
     assert built["deviation"] == 20
     assert built["type_filling"] == 1
     assert built["comment"] == "niblit-governed"
+
+
+def test_missing_stop_loss_is_refused():
+    request = base_request()
+    request.pop("stop_loss")
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.build_order_request(FakeMT5(), request)
+    assert exc.value.code == "stop_loss_required"
+
+
+def test_missing_take_profit_is_refused():
+    request = base_request()
+    request.pop("take_profit")
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.build_order_request(FakeMT5(), request)
+    assert exc.value.code == "take_profit_required"
+
+
+def test_take_profit_must_be_on_the_winning_side():
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.build_order_request(FakeMT5(), base_request(take_profit=2400.0))
+    assert exc.value.code == "take_profit_wrong_side"
 
 
 def test_pinned_price_inside_deviation_is_used():
@@ -213,3 +259,23 @@ def test_core_grant_cannot_be_forged_from_unverified_response_dicts():
             {"lease_id": "fake-lease", "trace_id": "trace"},
             "trace",
         )
+
+
+def test_expired_core_grant_is_refused_before_broker_call():
+    fake = FakeMT5()
+    grant = replace(_core_grant(), expires_at=time.time() - 1)
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.dispatch(fake, base_request(), core_grant=grant)
+    assert exc.value.code == "lease_expired"
+    assert fake.checked == []
+    assert fake.sent == []
+
+
+def test_core_grant_for_another_mutation_is_refused_before_broker_call():
+    fake = FakeMT5()
+    grant = replace(_core_grant(), mutation="demo.position.close")
+    with pytest.raises(md.DispatchRefused) as exc:
+        md.dispatch(fake, base_request(), core_grant=grant)
+    assert exc.value.code == "lease_mutation_mismatch"
+    assert fake.checked == []
+    assert fake.sent == []

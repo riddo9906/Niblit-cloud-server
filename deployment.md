@@ -7,14 +7,14 @@
 docker build -t niblit-cloud-runtime .
 
 # Run with a single GGUF model
-docker run -p 8000:8000 \
+docker run -p 8791:8791 \
   -e GGUF_MODELS_JSON='{"qwen2.5-0.5b":"/models/qwen2.5-0.5b.gguf"}' \
   -e DEFAULT_MODEL_ID=qwen2.5-0.5b \
   -v /your/model/dir:/models \
   niblit-cloud-runtime
 
 # Run with cognitive runtime features
-docker run -p 8000:8000 \
+docker run -p 8791:8791 \
   -e GGUF_MODELS_JSON='{"qwen2.5-0.5b":"/models/qwen2.5-0.5b.gguf","llama3":"/models/llama3.gguf"}' \
   -e DEFAULT_MODEL_ID=qwen2.5-0.5b \
   -e NIBLIT_CG_STRICT=1 \
@@ -72,12 +72,12 @@ Runtime operations:
 Runtime control:
 
 ```bash
-python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8000 status
-python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8000 diagnostics
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 status
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 diagnostics
 python tools/cloud_runtime_ctl.py --socket /tmp/niblit-runtime.sock health
 python tools/cloud_runtime_ctl.py --tcp-host 127.0.0.1 --tcp-port 9009 cluster
-python tools/niblit_ctl.py --url http://127.0.0.1:8000 topology
-python tools/niblit_ctl.py --url http://127.0.0.1:8000 compatibility
+python tools/niblit_ctl.py --url http://127.0.0.1:8791 topology
+python tools/niblit_ctl.py --url http://127.0.0.1:8791 compatibility
 ```
 
 Runtime profiles:

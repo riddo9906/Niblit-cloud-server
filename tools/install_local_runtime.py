@@ -57,7 +57,7 @@ from typing import Any
 LLAMA_SERVER_BINS = ("llama-server", "llamafile", "llama.cpp/llama-server")
 KNOWN_MODEL_FAMILIES = ("qwen", "llama", "mistral", "phi", "gemma", "mixtral", "deepseek")
 HEALTH_PROBE_TIMEOUT = 10
-DEFAULT_PORT = 8000
+DEFAULT_PORT = 8791
 
 
 # ── Platform detection ────────────────────────────────────────────────────────
@@ -301,7 +301,7 @@ def check_qwen_integration() -> dict[str, Any]:
     This is a filesystem-only check when the Niblit repo is not available.
     When Niblit is importable, attempts a real integration check.
     """
-    niblit_url = os.environ.get("NIBLIT_LLAMA_SERVER_URL", "http://127.0.0.1:8000")
+    niblit_url = os.environ.get("NIBLIT_LLAMA_SERVER_URL", "http://127.0.0.1:8791")
     result: dict[str, Any] = {
         "niblit_url": niblit_url,
         "niblit_importable": False,

@@ -194,6 +194,8 @@ class LlamaServerRuntime:
         self.n_threads = max(1, int(options.get("n_threads", n_threads)))
         gpu_layers = options.get("n_gpu_layers")
         self.n_gpu_layers = int(gpu_layers) if gpu_layers is not None else _env_int(NGL_ENV, 0)
+        requested_port = options.get("port")
+        self._requested_port = int(requested_port) if requested_port not in (None, "") else 0
         self._deployment_profile = (
             os.getenv("NIBLIT_DEPLOYMENT_PROFILE") or "native-unspecified"
         ).strip().lower()
@@ -253,7 +255,7 @@ class LlamaServerRuntime:
         with self._lock:
             if self._process is not None and self._process.poll() is None:
                 return self
-            self._port = _env_int(PORT_ENV, 0) or _free_port()
+            self._port = self._requested_port or _env_int(PORT_ENV, 0) or _free_port()
             self._version = _runtime_version(self._binary)
             log_path = (os.getenv(LOG_ENV) or "").strip() or os.path.join(
                 tempfile.gettempdir(), f"niblit-llama-server-{self._port}.log"

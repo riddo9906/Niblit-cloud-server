@@ -364,62 +364,27 @@ def _synchronized(method):
 
 
 class GovernedWorkflowEngine:
-    """Core authority with thread-safe approvals and optional durable, hash-chained storage."""
+    """Cloud audit engine. Cloud has no approval authority; Core owns all approvals and leases."""
 
     def __init__(self, storage_path: Optional[str | Path] = None) -> None:
         self._lock = threading.RLock()
-        self._approvals: Dict[str, ApprovalRecord] = {}
         self._audit_log: List[Dict[str, Any]] = []
         self._audit_head = GENESIS_HASH
         self._ledger = DurableGovernedLedger(storage_path) if storage_path is not None else None
         if self._ledger is not None:
-            for item in self._ledger.load_approvals():
-                try:
-                    parsed_action: Any = ActionScope(item["action"])
-                except ValueError:
-                    parsed_action = str(item["action"])
-                record = ApprovalRecord(
-                    approval_id=item["approval_id"],
-                    action=parsed_action,
-                    scope=item["scope"],
-                    environment=item["environment"],
-                    approver=item["approver"],
-                    issued_at=datetime.fromisoformat(item["issued_at"]),
-                    expires_at=datetime.fromisoformat(item["expires_at"]),
-                    single_use=bool(item["single_use"]),
-                    consumed=bool(item["consumed"]),
-                    binding=item.get("binding"),
-                )
-                self._approvals[record.approval_id] = record
             self._audit_log = self._ledger.read_audit()
             self._audit_head = self._ledger.verify_audit_chain(raise_on_error=True)["head_hash"]
 
     @staticmethod
-    def _approval_payload(record: ApprovalRecord) -> Dict[str, Any]:
-        return {
-            "approval_id": record.approval_id,
-            "action": getattr(record.action, "value", str(record.action)),
-            "scope": record.scope,
-            "environment": record.environment,
-            "approver": record.approver,
-            "issued_at": record.issued_at.isoformat(),
-            "expires_at": record.expires_at.isoformat(),
-            "single_use": record.single_use,
-            "binding": record.binding or {},
-        }
+    def _approval_payload(_record: ApprovalRecord) -> Dict[str, Any]:
+        raise RuntimeError("cloud_approval_authority_removed")
 
-    def _consume_approval(self, approval: ApprovalRecord) -> bool:
-        if approval.action in {ActionScope.TRADING_DEMO_DISPATCH, ActionScope.TRADING_LIVE_DISPATCH}:
-            raise RuntimeError("broker approvals are consumed only by Niblit Core")
-        if not approval.single_use:
-            return True
-        if approval.consumed:
-            return False
-        if self._ledger is not None and not self._ledger.consume_approval(approval.approval_id):
-            approval.consumed = True
-            return False
-        approval.consumed = True
-        return True
+    def _consume_approval(self, _approval: ApprovalRecord) -> bool:
+        raise RuntimeError("cloud_approval_authority_removed")
+
+    @_synchronized
+    def issue_approval(self, **_kwargs: Any) -> ApprovalRecord:
+        raise RuntimeError("cloud_approval_authority_removed")
 
     @_synchronized
     def verify_audit_chain(self) -> Dict[str, Any]:
@@ -434,39 +399,6 @@ class GovernedWorkflowEngine:
                     return {"valid": False, "records": len(self._audit_log), "failed_sequence": sequence, "head_hash": previous}
                 previous = entry["entry_hash"]
             return {"valid": True, "records": len(self._audit_log), "failed_sequence": None, "head_hash": previous}
-
-    @_synchronized
-    def issue_approval(
-        self,
-        *,
-        action: ActionScope,
-        scope: str,
-        environment: str,
-        approver: str,
-        ttl_seconds: int = 120,
-        single_use: bool = True,
-        binding: Optional[Dict[str, Any]] = None,
-        now: Optional[datetime] = None,
-    ) -> ApprovalRecord:
-        if action in {ActionScope.TRADING_DEMO_DISPATCH, ActionScope.TRADING_LIVE_DISPATCH}:
-            raise RuntimeError("broker approvals are issued only by Niblit Core")
-        ts = now or datetime.now(timezone.utc)
-        rec = ApprovalRecord(
-            approval_id=f"apr_{uuid.uuid4().hex[:12]}",
-            action=action,
-            scope=scope,
-            environment=environment,
-            approver=approver,
-            issued_at=ts,
-            expires_at=ts + timedelta(seconds=ttl_seconds),
-            single_use=single_use,
-            consumed=False,
-            binding=deepcopy(binding or {}),
-        )
-        self._approvals[rec.approval_id] = rec
-        if self._ledger is not None:
-            self._ledger.save_approval(self._approval_payload(rec), consumed=False)
-        return deepcopy(rec)
 
     def _record_audit(
         self,
@@ -513,38 +445,14 @@ class GovernedWorkflowEngine:
     ) -> Dict[str, Any]:
         ts = now or datetime.now(timezone.utc)
         corr_id = f"corr_{uuid.uuid4().hex[:12]}"
-        approval = self._approvals.get(approval_id or "")
-        if (
-            approval is None
-            or approval.action != ActionScope.EXTERNAL_TOKEN_PROVISION
-            or not approval.is_valid(ts)
-        ):
-            receipt = self._record_audit(
-                actor=actor,
-                action=ActionScope.EXTERNAL_TOKEN_PROVISION,
-                scope=f"token:{service_identity}",
-                approval_reference=approval_id,
-                result="rejected_missing_or_invalid_approval",
-                correlation_id=corr_id,
-                now=ts,
-            )
-            return {"provisioned": False, "token_present": False, "receipt": receipt}
-
-        present = bool(token_present_fn(service_identity))
-        if approval.single_use and not self._consume_approval(approval):
-            receipt = self._record_audit(actor=actor, action=ActionScope.EXTERNAL_TOKEN_PROVISION, scope=f"token:{service_identity}", approval_reference=approval_id, result="rejected_concurrent_or_replayed_approval", correlation_id=corr_id, now=ts)
-            return {"provisioned": False, "token_present": False, "receipt": receipt}
         receipt = self._record_audit(
-            actor=actor,
-            action=ActionScope.EXTERNAL_TOKEN_PROVISION,
-            scope=f"token:{service_identity}",
-            approval_reference=approval.approval_id,
-            result="verified_present" if present else "missing_external_token",
-            correlation_id=corr_id,
-            detail="secret_value_redacted",
+            actor=actor, action=ActionScope.EXTERNAL_TOKEN_PROVISION,
+            scope=f"token:{service_identity}", approval_reference=approval_id,
+            result="cloud_approval_authority_removed", correlation_id=corr_id,
+            detail="Cloud cannot issue or consume approvals; use a Core-owned workflow.",
             now=ts,
         )
-        return {"provisioned": present, "token_present": present, "receipt": receipt}
+        return {"provisioned": False, "token_present": False, "receipt": receipt}
 
     @_synchronized
     def execute_service_restart(
@@ -560,60 +468,14 @@ class GovernedWorkflowEngine:
     ) -> Dict[str, Any]:
         ts = now or datetime.now(timezone.utc)
         corr_id = f"corr_{uuid.uuid4().hex[:12]}"
-        approval = self._approvals.get(approval_id or "")
-        expected_pids = {name: details["pid"] for name, details in EXPECTED_RESTART_SERVICES.items()}
-        expected_ports = {name: details["port"] for name, details in EXPECTED_RESTART_SERVICES.items()}
-        if (
-            approval is None
-            or approval.action != ActionScope.SERVICE_RESTART
-            or not approval.is_valid(ts)
-            or approval.binding != approved_plan
-            or approved_plan.get("manifest_valid") is not True
-            or approved_plan.get("execution_authorized") is not True
-            or approved_plan.get("restart_allowed") is not True
-            or approved_plan.get("services") != expected_pids
-            or approved_plan.get("ports") != expected_ports
-        ):
-            receipt = self._record_audit(
-                actor=actor,
-                action=ActionScope.SERVICE_RESTART,
-                scope="service_restart",
-                approval_reference=approval_id,
-                result="rejected_missing_or_mismatched_approval",
-                correlation_id=corr_id,
-                now=ts,
-            )
-            return {"restarted": False, "receipt": receipt}
-
-        planned_services = approved_plan.get("services") or {}
-        planned_ports = approved_plan.get("ports") or {}
-        if planned_services != actual_services or planned_ports != actual_service_ports:
-            receipt = self._record_audit(
-                actor=actor,
-                action=ActionScope.SERVICE_RESTART,
-                scope="service_restart",
-                approval_reference=approval.approval_id,
-                result="rejected_service_state_mismatch",
-                correlation_id=corr_id,
-                detail="live_services_differ_from_approved_plan",
-                now=ts,
-            )
-            return {"restarted": False, "receipt": receipt}
-
-        if approval.single_use and not self._consume_approval(approval):
-            receipt = self._record_audit(actor=actor, action=ActionScope.SERVICE_RESTART, scope="service_restart", approval_reference=approval_id, result="rejected_concurrent_or_replayed_approval", correlation_id=corr_id, now=ts)
-            return {"restarted": False, "receipt": receipt}
-        ok = bool(restart_fn(approved_plan))
         receipt = self._record_audit(
-            actor=actor,
-            action=ActionScope.SERVICE_RESTART,
-            scope="service_restart",
-            approval_reference=approval.approval_id,
-            result="restarted" if ok else "restart_failed",
+            actor=actor, action=ActionScope.SERVICE_RESTART, scope="service_restart",
+            approval_reference=approval_id, result="cloud_approval_authority_removed",
             correlation_id=corr_id,
+            detail="Cloud cannot issue or consume approvals; use a Core-owned workflow.",
             now=ts,
         )
-        return {"restarted": ok, "receipt": receipt}
+        return {"restarted": False, "receipt": receipt}
 
     @_synchronized
     def verify_mcp_connectivity(
@@ -627,46 +489,15 @@ class GovernedWorkflowEngine:
     ) -> Dict[str, Any]:
         ts = now or datetime.now(timezone.utc)
         corr_id = f"corr_{uuid.uuid4().hex[:12]}"
-        local_health = local_health_fn()
-        approval = self._approvals.get(approval_id or "")
-        if (
-            approval is None
-            or approval.action != ActionScope.MCP_EXTERNAL_VERIFY
-            or not approval.is_valid(ts)
-        ):
-            receipt = self._record_audit(
-                actor=actor,
-                action=ActionScope.MCP_EXTERNAL_VERIFY,
-                scope="mcp_connectivity",
-                approval_reference=approval_id,
-                result="rejected_missing_or_invalid_approval",
-                correlation_id=corr_id,
-                now=ts,
-            )
-            return {"local_health": local_health, "external_ok": False, "receipt": receipt}
-
-        if approval.single_use and not self._consume_approval(approval):
-            receipt = self._record_audit(actor=actor, action=ActionScope.MCP_EXTERNAL_VERIFY, scope="mcp_connectivity", approval_reference=approval_id, result="rejected_concurrent_or_replayed_approval", correlation_id=corr_id, now=ts)
-            return {"local_health": local_health, "external_ok": False, "receipt": receipt}
-        ext = external_probe_fn()
-        ext_ok = bool(ext.get("ok", False))
-        diag = None if ext_ok else classify_external_mcp_failure(str(ext.get("error", "")))
         receipt = self._record_audit(
-            actor=actor,
-            action=ActionScope.MCP_EXTERNAL_VERIFY,
-            scope="mcp_connectivity",
-            approval_reference=approval.approval_id,
-            result="external_verified" if ext_ok else f"external_failed:{diag['category']}",
+            actor=actor, action=ActionScope.MCP_EXTERNAL_VERIFY, scope="mcp_connectivity",
+            approval_reference=approval_id, result="cloud_approval_authority_removed",
             correlation_id=corr_id,
+            detail="Cloud cannot issue or consume approvals; no health probe was run.",
             now=ts,
         )
-        return {
-            "local_health": local_health,
-            "external_ok": ext_ok,
-            "diagnosis": diag,
-            "auto_restarted": False,
-            "receipt": receipt,
-        }
+        return {"local_health": {}, "external_ok": False, "diagnosis": None,
+                "auto_restarted": False, "receipt": receipt}
 
     @_synchronized
     def execute_order_dispatch(
@@ -681,135 +512,10 @@ class GovernedWorkflowEngine:
         reconcile_fn: Callable[[str], Dict[str, Any]],
         now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
-        if environment in {"demo", "live"}:
-            raise RuntimeError("Cloud-local broker dispatch is disabled; Niblit Core owns approval consumption and leases")
-        ts = now or datetime.now(timezone.utc)
-        corr_id = f"corr_{uuid.uuid4().hex[:12]}"
-        expected_action = (
-            ActionScope.TRADING_LIVE_DISPATCH
-            if environment == "live"
-            else ActionScope.TRADING_DEMO_DISPATCH
+        raise RuntimeError(
+            "cloud_approval_authority_removed: Cloud-local broker dispatch is disabled; "
+            "Niblit Core owns approval consumption and leases"
         )
-        scope = "Live order dispatch" if environment == "live" else "Demo order dispatch"
-
-        if environment not in ("demo", "live"):
-            receipt = self._record_audit(
-                actor=actor,
-                action=expected_action,
-                scope=scope,
-                approval_reference=approval_id,
-                result="rejected_invalid_environment",
-                correlation_id=corr_id,
-                detail="backend_default=paper; explicit demo or live environment required",
-                now=ts,
-            )
-            return {
-                "dispatched": False,
-                "backend_default": DEFAULT_TRADING_BACKEND,
-                "excluded_position_id": PROTECTED_POSITION_ID,
-                "receipt": receipt,
-            }
-
-        if str(order_request.get("position_id", "")) == PROTECTED_POSITION_ID:
-            receipt = self._record_audit(
-                actor=actor,
-                action=expected_action,
-                scope=scope,
-                approval_reference=approval_id,
-                result="rejected_protected_position",
-                correlation_id=corr_id,
-                detail=f"position {PROTECTED_POSITION_ID} is excluded",
-                now=ts,
-            )
-            return {
-                "dispatched": False,
-                "backend_default": DEFAULT_TRADING_BACKEND,
-                "excluded_position_id": PROTECTED_POSITION_ID,
-                "receipt": receipt,
-            }
-
-        approval = self._approvals.get(approval_id or "")
-        if (
-            approval is None
-            or approval.action != expected_action
-            or approval.environment != environment
-            or not approval.is_valid(ts)
-            or approval.binding != order_request
-        ):
-            receipt = self._record_audit(
-                actor=actor,
-                action=expected_action,
-                scope=scope,
-                approval_reference=approval_id,
-                result="rejected_missing_or_mismatched_approval",
-                correlation_id=corr_id,
-                now=ts,
-            )
-            return {
-                "dispatched": False,
-                "backend_default": DEFAULT_TRADING_BACKEND,
-                "excluded_position_id": PROTECTED_POSITION_ID,
-                "receipt": receipt,
-            }
-
-        if not precheck_fn(order_request):
-            receipt = self._record_audit(
-                actor=actor,
-                action=expected_action,
-                scope=scope,
-                approval_reference=approval.approval_id,
-                result="rejected_precheck_failed",
-                correlation_id=corr_id,
-                now=ts,
-            )
-            return {
-                "dispatched": False,
-                "backend_default": DEFAULT_TRADING_BACKEND,
-                "excluded_position_id": PROTECTED_POSITION_ID,
-                "receipt": receipt,
-            }
-
-        if approval.single_use and not self._consume_approval(approval):
-            receipt = self._record_audit(actor=actor, action=expected_action, scope=scope, approval_reference=approval_id, result="rejected_concurrent_or_replayed_approval", correlation_id=corr_id, now=ts)
-            return {"dispatched": False, "backend_default": DEFAULT_TRADING_BACKEND, "excluded_position_id": PROTECTED_POSITION_ID, "receipt": receipt}
-
-        try:
-            broker_res = dispatch_fn(order_request)
-            receipt = self._record_audit(
-                actor=actor,
-                action=expected_action,
-                scope=scope,
-                approval_reference=approval.approval_id,
-                result="dispatched",
-                correlation_id=corr_id,
-                now=ts,
-            )
-            return {
-                "dispatched": True,
-                "backend_default": DEFAULT_TRADING_BACKEND,
-                "excluded_position_id": PROTECTED_POSITION_ID,
-                "broker_result": broker_res,
-                "receipt": receipt,
-            }
-        except TimeoutError:
-            reconciled = reconcile_fn(corr_id)
-            receipt = self._record_audit(
-                actor=actor,
-                action=expected_action,
-                scope=scope,
-                approval_reference=approval.approval_id,
-                result="reconciled_after_timeout",
-                correlation_id=corr_id,
-                detail=f"reconciled_status={reconciled.get('status', 'unknown')}",
-                now=ts,
-            )
-            return {
-                "dispatched": bool(reconciled.get("executed", False)),
-                "backend_default": DEFAULT_TRADING_BACKEND,
-                "excluded_position_id": PROTECTED_POSITION_ID,
-                "reconciled": reconciled,
-                "receipt": receipt,
-            }
 
     @_synchronized
     def execute_screenshot_capture(
@@ -823,52 +529,15 @@ class GovernedWorkflowEngine:
     ) -> Dict[str, Any]:
         ts = now or datetime.now(timezone.utc)
         corr_id = f"corr_{uuid.uuid4().hex[:12]}"
-        storage_path = str(capture_request.get("storage_path", ""))
-        mode = str(capture_request.get("mode", ""))
-        if not storage_path.upper().startswith("D:\\") or mode not in {"ui", "terminal", "both"}:
-            receipt = self._record_audit(
-                actor=actor,
-                action=ActionScope.DESKTOP_SCREENSHOT_CAPTURE,
-                scope="desktop_screenshot",
-                approval_reference=approval_id,
-                result="rejected_invalid_capture_scope",
-                correlation_id=corr_id,
-                now=ts,
-            )
-            return {"captured": False, "status": "rejected_invalid_capture_scope", "receipt": receipt}
-
-        approval = self._approvals.get(approval_id or "")
-        if (
-            approval is None
-            or approval.action != ActionScope.DESKTOP_SCREENSHOT_CAPTURE
-            or not approval.is_valid(ts)
-            or approval.binding != capture_request
-        ):
-            receipt = self._record_audit(
-                actor=actor,
-                action=ActionScope.DESKTOP_SCREENSHOT_CAPTURE,
-                scope="desktop_screenshot",
-                approval_reference=approval_id,
-                result="approval_required",
-                correlation_id=corr_id,
-                now=ts,
-            )
-            return {"captured": False, "status": "approval_required", "receipt": receipt}
-
-        if approval.single_use and not self._consume_approval(approval):
-            receipt = self._record_audit(actor=actor, action=ActionScope.DESKTOP_SCREENSHOT_CAPTURE, scope="desktop_screenshot", approval_reference=approval_id, result="rejected_concurrent_or_replayed_approval", correlation_id=corr_id, now=ts)
-            return {"captured": False, "status": "approval_required", "receipt": receipt}
-        saved_path = capture_fn(capture_request)
         receipt = self._record_audit(
-            actor=actor,
-            action=ActionScope.DESKTOP_SCREENSHOT_CAPTURE,
-            scope="desktop_screenshot",
-            approval_reference=approval.approval_id,
-            result="captured",
-            correlation_id=corr_id,
+            actor=actor, action=ActionScope.DESKTOP_SCREENSHOT_CAPTURE,
+            scope="desktop_screenshot", approval_reference=approval_id,
+            result="cloud_approval_authority_removed", correlation_id=corr_id,
+            detail="Cloud cannot issue or consume approvals; no capture was run.",
             now=ts,
         )
-        return {"captured": True, "status": "captured", "saved_path": saved_path, "receipt": receipt}
+        return {"captured": False, "status": "cloud_approval_authority_removed",
+                "receipt": receipt}
 
     @property
     def audit_log(self) -> List[Dict[str, Any]]:
@@ -1003,7 +672,7 @@ _GOVERNED_ENGINE_LOCK = threading.Lock()
 
 
 def get_governed_workflow_engine() -> GovernedWorkflowEngine:
-    """Return the Core singleton backed by the D:-resident durable approval/audit ledger."""
+    """Return the Cloud singleton backed by the D:-resident durable audit ledger."""
     global _GOVERNED_ENGINE
     if _GOVERNED_ENGINE is None:
         with _GOVERNED_ENGINE_LOCK:

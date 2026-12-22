@@ -546,10 +546,21 @@ class ModelManager:
         with self._lock:
             return {
                 "available": model_id in self._model_map,
-                "loaded": model_id in self._engines,
+                "loaded": model_id in self._engines or model_id in self._external_models,
                 "resident": model_id in self._resident_models,
                 "last_used": self._model_last_used.get(model_id),
             }
+
+    def _available_model_ids(self) -> list[str]:
+        return sorted(
+            str(entry.get("id"))
+            for entry in self.list_models()
+            if isinstance(entry, dict) and entry.get("id")
+        )
+
+    def _unknown_model_detail(self, model_id: str) -> str:
+        available = ", ".join(self._available_model_ids()) or "(none)"
+        return f"Unknown model: {model_id}. Available models: {available}"
 
     def resolve_model_id(self, request_model: str | None, path_model: str | None) -> str:
         with self._lock:
@@ -579,9 +590,16 @@ class ModelManager:
             return alias_target
         if is_known_alias(model_id):
             # Alias known but its target model file is missing.
-            raise HTTPException(status_code=404, detail=f"Alias '{model_id}' resolved to unavailable model '{alias_target}'.")
-        # Explicit unknown model -> clean model_not_found (never silently default).
-        raise HTTPException(status_code=404, detail=f"Unknown model: {model_id}")
+            available = ", ".join(self._available_model_ids()) or "(none)"
+            raise HTTPException(
+                status_code=404,
+                detail=(
+                    f"Alias '{model_id}' resolved to unavailable model "
+                    f"'{alias_target}'. Available models: {available}"
+                ),
+            )
+        # Explicit unknown model -> clean model_not_found naming the real ids.
+        raise HTTPException(status_code=404, detail=self._unknown_model_detail(model_id))
 
     def get_active_model_id(self) -> str | None:
         with self._lock:
@@ -590,7 +608,7 @@ class ModelManager:
     def set_active_model(self, model_id: str) -> str:
         with self._lock:
             if model_id not in self._model_map:
-                raise HTTPException(status_code=404, detail=f"Unknown model: {model_id}")
+                raise HTTPException(status_code=404, detail=self._unknown_model_detail(model_id))
             previous = self._default_model
             self._default_model = model_id
         logger.info("Active model switched: %s -> %s", previous, model_id)
@@ -606,24 +624,29 @@ class ModelManager:
         backend = os.getenv('NIBLIT_CLOUD_INFERENCE_BACKEND', '').strip().lower()
         server_bin = os.getenv('NIBLIT_LLAMA_SERVER_BIN', '').strip()
         if backend == 'llama_server' and server_bin and os.path.isfile(server_bin):
-            from app.llama_server_engine import LlamaServerEngine
+            from app.inference.llama_server import LlamaServerEngine
             return LlamaServerEngine
         return GGUFEngine
 
     def reload_model(self, model_id: str) -> bool:
         with self._lock:
             if model_id not in self._model_map:
-                raise HTTPException(status_code=404, detail=f"Unknown model: {model_id}")
+                raise HTTPException(status_code=404, detail=self._unknown_model_detail(model_id))
             model_path = self._model_map[model_id]
         runtime_options = self.runtime_options_for_model(model_id)
         if not os.path.isfile(model_path):
             raise HTTPException(status_code=404, detail=f"Model file not found: {model_path}")
         try:
-            engine = self._engine_type(model_id)(
+            engine_cls = self._engine_type(model_id)
+            import inspect as _inspect
+            engine_kwargs = ({"model_id": model_id}
+                             if "model_id" in _inspect.signature(engine_cls).parameters else {})
+            engine = engine_cls(
                 model_path=model_path,
                 n_ctx=self._n_ctx,
                 n_threads=self._n_threads,
                 runtime_options=runtime_options,
+                **engine_kwargs,
             )
         except RuntimeError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -639,7 +662,7 @@ class ModelManager:
 
     def get_model(self, model_id: str) -> dict[str, str]:
         if model_id not in self._model_map:
-            raise HTTPException(status_code=404, detail=f"Unknown model: {model_id}")
+            raise HTTPException(status_code=404, detail=self._unknown_model_detail(model_id))
         return {"id": model_id, "object": "model"}
 
     def list_models_detailed(self) -> list[dict[str, Any]]:
@@ -649,7 +672,7 @@ class ModelManager:
                 "id": mid,
                 "object": "model",
                 "path": path,
-                "loaded": mid in self._engines,
+                "loaded": mid in self._engines or mid in self._external_models,
             })
         return result
 
@@ -684,11 +707,16 @@ class ModelManager:
             return result
         with self._lock:
             if model_id not in self._engines:
-                self._engines[model_id] = self._engine_type(model_id)(
+                engine_cls = self._engine_type(model_id)
+                import inspect as _inspect
+                engine_kwargs = ({"model_id": model_id}
+                                 if "model_id" in _inspect.signature(engine_cls).parameters else {})
+                self._engines[model_id] = engine_cls(
                     model_path=self._model_map[model_id],
                     n_ctx=ctx_limit,
                     n_threads=self._n_threads,
                     runtime_options=runtime_options,
+                    **engine_kwargs,
                 )
                 self._model_last_used[model_id] = time.time()
             self._model_last_used[model_id] = time.time()
@@ -926,6 +954,21 @@ def create_app(model_manager: Any | None = None, config: Any | None = None) -> F
         default_model = config.default_model
         _manager = ModelManager(models, default_model, config=config)
     _register_configured_external_model(_manager, config)
+    if model_manager is None:
+        # uvicorn imports this module instead of running the CLI block, so the
+        # local GGUF specs must be adopted here too: per-model contexts, runtime
+        # options and declared ports, for the models the operator configured.
+        try:
+            from app.local_models import discover_local_models
+            configured_ids = set(config.model_map)
+            local_specs = {
+                mid: spec for mid, spec in discover_local_models().items()
+                if mid in configured_ids
+            }
+            if local_specs and hasattr(_manager, "configure_local_specs"):
+                _manager.configure_local_specs(local_specs)
+        except Exception as exc:
+            logger.warning("Local GGUF spec adoption failed: %s", exc)
     models = {entry["id"]: "" for entry in _manager.list_models()}
     _model_registry = _try_import_model_registry()
 
@@ -1892,7 +1935,8 @@ def create_app(model_manager: Any | None = None, config: Any | None = None) -> F
         prefixed = [f"{prefix}{t}" for t in texts]
         embedder = getattr(app.state, "_onnx_embedder", None)
         if embedder is None:
-            model_dir = os.getenv("NIBLIT_ONNX_EMBED_DIR", r"D:\models\onnx\e5-small")
+            from app.config import default_onnx_model_dir
+            model_dir = default_onnx_model_dir()
             embedder = OnnxEmbedder(model_dir=model_dir)
             app.state._onnx_embedder = embedder
         vecs = embedder.embed_texts(prefixed)
@@ -1922,7 +1966,8 @@ def create_app(model_manager: Any | None = None, config: Any | None = None) -> F
             return {"model": payload.model, "results": []}
         embedder = getattr(app.state, "_onnx_embedder", None)
         if embedder is None:
-            model_dir = os.getenv("NIBLIT_ONNX_EMBED_DIR", r"D:\models\onnx\e5-small")
+            from app.config import default_onnx_model_dir
+            model_dir = default_onnx_model_dir()
             embedder = OnnxEmbedder(model_dir=model_dir)
             app.state._onnx_embedder = embedder
         q_vec = embedder.embed_texts([f"query: {payload.query}"])[0]

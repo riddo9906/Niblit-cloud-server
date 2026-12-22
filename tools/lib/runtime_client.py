@@ -53,7 +53,7 @@ class RuntimeClient:
     """HTTP client for the Niblit Cognitive Cloud Runtime admin API.
 
     Args:
-        base_url:       Base URL of the runtime (e.g. ``http://localhost:8000``
+        base_url:       Base URL of the runtime (e.g. ``http://127.0.0.1:8791``
                         or ``https://niblit-cloud-server.fly.dev``).
         timeout:        Request timeout in seconds.
         admin_token:    Optional bearer token for protected admin endpoints.
@@ -64,7 +64,7 @@ class RuntimeClient:
 
     def __init__(
         self,
-        base_url: str = "http://localhost:8000",
+        base_url: str = "http://127.0.0.1:8791",
         timeout: int = DEFAULT_TIMEOUT,
         admin_token: str = "",
         unix_socket: str = "",

@@ -7,8 +7,8 @@ contract. The only built-in executor is paper/dry-run; no live broker adapter
 is implemented here.
 
 Callers must supply a JournalStore rooted in an explicitly selected writable
-directory (on Riyaad's workstation, D:/NiblitAIOS/tmp is the approved scratch
-root). Audit-chain verification is fail-closed before every pipeline run.
+directory (for example the configured workspace scratch root). Audit-chain
+verification is fail-closed before every pipeline run.
 """
 from __future__ import annotations
 

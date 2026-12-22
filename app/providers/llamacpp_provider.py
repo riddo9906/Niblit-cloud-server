@@ -14,7 +14,7 @@ class LlamaCppProvider:
     """llama.cpp inference provider."""
 
     def __init__(self, base_url: str | None = None) -> None:
-        self.base_url = (base_url or os.getenv("LLAMA_CPP_SERVER_URL", "http://localhost:11434")).rstrip("/")
+        self.base_url = (base_url or os.getenv("LLAMA_CPP_SERVER_URL", "http://127.0.0.1:8766")).rstrip("/")
         self.name = "llama_cpp"
 
     def start(self) -> bool:

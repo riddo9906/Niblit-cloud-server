@@ -17,6 +17,21 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
+def default_onnx_model_dir() -> str:
+    """Resolve the local e5-small ONNX directory without a fixed drive."""
+    for key in ("NIBLIT_ONNX_MODEL_DIR", "NIBLIT_ONNX_EMBED_DIR", "NIBLIT_EMBEDDING_MODEL_DIR"):
+        value = (os.getenv(key) or "").strip()
+        if value:
+            return value
+    gguf = (os.getenv("NIBLIT_GGUF_MODEL_DIR") or "").strip()
+    if gguf:
+        return str(Path(gguf) / "onnx" / "e5-small")
+    return str(Path(__file__).resolve().parents[1] / "models" / "onnx" / "e5-small")
+
+
+DEFAULT_ONNX_MODEL_DIR = default_onnx_model_dir()
+
+
 def _load_dotenv(path: Path) -> dict[str, str]:
     """Best-effort dotenv loader. Returns dict of key/value pairs."""
     if not path.exists():
@@ -59,15 +74,15 @@ class CloudConfig:
     # ── Host / port ───────────────────────────────────────────────────────────
     # ``host`` is the SERVER BIND address (0.0.0.0 is valid here). It must
     # never be used as a client destination — see ``client_base_url``.
-    host: str = "0.0.0.0"
-    port: int = 8000
+    host: str = "127.0.0.1"
+    port: int = 8791
     client_base_url: str = ""
 
     # ── Storage ──────────────────────────────────────────────────────────────
     storage_root: str = ""
 
     # ── Providers ────────────────────────────────────────────────────────────
-    ollama_base_url: str = "http://localhost:11434"
+    ollama_base_url: str = "http://127.0.0.1:11435"
     openai_api_base: str = ""
     openai_api_key: str = ""
     anthropic_api_key: str = ""
@@ -81,7 +96,7 @@ class CloudConfig:
     qwen_model_path: str = ""
     qwen_backend_bin: str = ""
     qwen_host: str = "127.0.0.1"
-    qwen_port: int = 8000
+    qwen_port: int = 8081
     qwen_n_ctx: int = 32768
     qwen_n_threads: int = 8
     qwen_n_gpu_layers: int = 35
@@ -90,7 +105,7 @@ class CloudConfig:
     runtime_mode: str = "normal"
     pg_dsn: str = ""
     temporal_target: str = "127.0.0.1:7233"
-    onnx_model_dir: str = r"D:\models\onnx\e5-small"
+    onnx_model_dir: str = DEFAULT_ONNX_MODEL_DIR
     embedding_backend: str = "onnx"
     trading_backend: str = "paper"
 
@@ -184,11 +199,11 @@ class CloudConfig:
             ),
             rope_freq_base=_get_float("NIBLIT_ROPE_FREQ_BASE", "", None),
             rope_freq_scale=_get_float("NIBLIT_ROPE_FREQ_SCALE", "", None),
-            host=_get_str("NIBLIT_CLOUD_BIND_HOST", "") or _get_str("NIBLIT_HOST", "0.0.0.0"),
-            port=_get_int("NIBLIT_PORT", "", 8000),
+            host=_get_str("NIBLIT_CLOUD_BIND_HOST", "") or _get_str("NIBLIT_HOST", "127.0.0.1"),
+            port=_get_int("NIBLIT_PORT", "", 8791),
             client_base_url=_get_str("NIBLIT_CLOUD_BASE_URL", ""),
             storage_root=_get_str("NIBLIT_STORAGE_ROOT", ""),
-            ollama_base_url=_get_str("OLLAMA_BASE_URL", "http://localhost:11434"),
+            ollama_base_url=_get_str("OLLAMA_BASE_URL", "http://127.0.0.1:11435"),
             openai_api_base=_get_str("OPENAI_API_BASE", ""),
             openai_api_key=_get_str("OPENAI_API_KEY", ""),
             anthropic_api_key=_get_str("ANTHROPIC_API_KEY", ""),
@@ -206,6 +221,7 @@ class CloudConfig:
             qwen_n_ctx=_get_int("NIBLIT_N_CTX", "", 32768),
             qwen_n_threads=_get_int("NIBLIT_N_THREADS", "", 8),
             qwen_n_gpu_layers=_get_int("NIBLIT_N_GPU_LAYERS", "", 35),
+            onnx_model_dir=_get_str("NIBLIT_ONNX_MODEL_DIR", _get_str("NIBLIT_ONNX_EMBED_DIR", _get_str("NIBLIT_EMBEDDING_MODEL_DIR", ""))) or default_onnx_model_dir(),
             runtime_mode=_get_str("NIBLIT_RUNTIME_MODE", "normal"),
             pg_dsn=_get_str("NIBLIT_PGVECTOR_DSN", "") or _get_str("DATABASE_URL", ""),
             plugins_dir=_get_str("NIBLIT_PLUGINS_DIR", ""),
@@ -231,7 +247,7 @@ class CloudConfig:
 
     @property
     def openai_base_url(self) -> str:
-        """OpenAI-compatible client base, e.g. ``http://127.0.0.1:8000/v1``."""
+        """OpenAI-compatible client base, e.g. ``http://127.0.0.1:8791/v1``."""
         from app.base_urls import normalize_openai_base_url
 
         return normalize_openai_base_url(self.client_base_url_resolved)

@@ -19,7 +19,7 @@ python -m pytest -q
 ### Start the server locally
 
 ```bash
-uvicorn app.main:app --reload --port 8000
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8791
 # or via helper:
 ./tools/start_server.sh start
 ./tools/start_server.sh status
@@ -99,20 +99,20 @@ tunnel provider, federation stubs, and reflection telemetry paths.
 
 ```bash
 # Basic commands
-python tools/cloud_runtime_ctl.py --url http://localhost:8000 ping
-python tools/cloud_runtime_ctl.py --url http://localhost:8000 health
-python tools/cloud_runtime_ctl.py --url http://localhost:8000 status
-python tools/cloud_runtime_ctl.py --url http://localhost:8000 diagnostics
-python tools/cloud_runtime_ctl.py --url http://localhost:8000 governance
-python tools/cloud_runtime_ctl.py --url http://localhost:8000 coherence
-python tools/cloud_runtime_ctl.py --url http://localhost:8000 reflection
-python tools/cloud_runtime_ctl.py --url http://localhost:8000 cluster
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 ping
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 health
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 status
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 diagnostics
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 governance
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 coherence
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 reflection
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 cluster
 
 # Watch mode (continuous poll)
-python tools/cloud_runtime_ctl.py --url http://localhost:8000 watch 5
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 watch 5
 
 # Send test message
-python tools/cloud_runtime_ctl.py --url http://localhost:8000 chat "hello"
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 chat "hello"
 
 # UNIX socket transport
 python tools/cloud_runtime_ctl.py --socket /tmp/niblit-cloud-server.sock health
@@ -121,10 +121,10 @@ python tools/cloud_runtime_ctl.py --socket /tmp/niblit-cloud-server.sock health
 python tools/cloud_runtime_ctl.py --tcp-host 127.0.0.1 --tcp-port 9009 health
 
 # Raw JSON output for piping
-python tools/cloud_runtime_ctl.py --url http://localhost:8000 --json diagnostics
+python tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 --json diagnostics
 
 # sidecar wrapper
-python tools/niblit_ctl.py --url http://localhost:8000 status
+python tools/niblit_ctl.py --url http://127.0.0.1:8791 status
 python tools/niblit_ctl.py --socket /tmp/niblit-cloud-server.sock federation
 ```
 
@@ -142,7 +142,7 @@ client = from_env()
 
 # Create with explicit config
 client = SidecarClient(SidecarClientConfig(
-    http_base_url="http://localhost:8000",
+    http_base_url="http://127.0.0.1:8791",
     unix_socket="",
     tcp_host="",
     tcp_port=0,
@@ -219,7 +219,7 @@ NIBLIT_TUNNEL_PUBLIC_URL=https://my-tunnel.example.com \
 | Flag | Default | Description |
 |---|---|---|
 | `--model PATH` | `$NIBLIT_MODEL_PATH` | GGUF model path |
-| `--port PORT` | `8000` | Bind port |
+| `--port PORT` | `8081` | Bind port |
 | `--n-ctx N` | `2048` | Context window |
 | `--n-threads N` | `4` | CPU threads |
 | `--n-gpu-layers N` | `0` | GPU offload layers |
@@ -260,7 +260,7 @@ python tools/install_local_runtime.py --check-backend
 python tools/install_local_runtime.py --install-hints
 
 # Probe running server
-python tools/install_local_runtime.py --probe --port 8000
+python tools/install_local_runtime.py --probe --port 8791
 ```
 
 ---

@@ -19,7 +19,7 @@ class QwenServerProvider:
     model_path: str = ""
     backend_bin: str = ""
     host: str = "127.0.0.1"
-    port: int = 8000
+    port: int = 8081
     n_ctx: int = 32768
     n_threads: int = 8
     n_gpu_layers: int = 35

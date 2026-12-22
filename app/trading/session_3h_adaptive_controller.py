@@ -11,8 +11,8 @@ from app.trading.mt5_governance import (  # single governance source
 )
 
 ALLOWED_SESSION_SYMBOLS = {"ETHUSD", "ETHUSDm", "BTCUSD", "BTCUSDm"}
-DEFAULT_SESSION_STATE_PATH = (
-    r"D:\NiblitAIOS\integrations\freebuff\test-artifacts\session_state\governed_session_state.json"
+DEFAULT_SESSION_STATE_PATH = str(
+    Path(__file__).resolve().parents[2] / "runtime-state" / "session_state" / "governed_session_state.json"
 )
 
 
@@ -78,7 +78,7 @@ def save_session_state(
     state: ThreeHourSessionState,
     state_path: str = DEFAULT_SESSION_STATE_PATH,
 ) -> str:
-    """Persist sanitized session state on D:\\ (excluding protected position 622748453)."""
+    """Persist sanitized session state (excluding protected position 622748453)."""
     p = Path(state_path)
     p.parent.mkdir(parents=True, exist_ok=True)
     payload = asdict(state)

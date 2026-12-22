@@ -1,8 +1,8 @@
 """Centralized base-URL normalization for Niblit Cloud.
 
 Invariant:
-    server root  = http://127.0.0.1:8000          (no ``/v1`` suffix)
-    OpenAI base  = http://127.0.0.1:8000/v1       (exactly one ``/v1``)
+    server root  = http://127.0.0.1:8791          (no ``/v1`` suffix)
+    OpenAI base  = http://127.0.0.1:8791/v1       (exactly one ``/v1``)
 
 Clients configured with an OpenAI base may pass a URL ending in ``/v1``;
 internal raw HTTP helpers always use the server root. These helpers are the
@@ -19,11 +19,11 @@ def normalize_server_root(base_url: str) -> str:
     """Return a server root URL with no path (in particular no ``/v1``).
 
     Examples:
-        http://127.0.0.1:8000        -> http://127.0.0.1:8000
-        http://127.0.0.1:8000/       -> http://127.0.0.1:8000
-        http://127.0.0.1:8000/v1     -> http://127.0.0.1:8000
-        http://127.0.0.1:8000/v1/    -> http://127.0.0.1:8000
-        http://localhost:8000/v1/v1/ -> http://localhost:8000   (defensive)
+        http://127.0.0.1:8791        -> http://127.0.0.1:8791
+        http://127.0.0.1:8791/       -> http://127.0.0.1:8791
+        http://127.0.0.1:8791/v1     -> http://127.0.0.1:8791
+        http://127.0.0.1:8791/v1/    -> http://127.0.0.1:8791
+        http://localhost:8791/v1/v1/ -> http://localhost:8791   (defensive)
     """
     value = (base_url or "").strip().rstrip("/")
     if not value:
@@ -45,9 +45,9 @@ def normalize_openai_base_url(base_url: str) -> str:
     """Return an OpenAI base URL with exactly one trailing ``/v1``.
 
     Examples:
-        http://127.0.0.1:8000     -> http://127.0.0.1:8000/v1
-        http://127.0.0.1:8000/v1  -> http://127.0.0.1:8000/v1
-        http://127.0.0.1:8000/v1/ -> http://127.0.0.1:8000/v1
+        http://127.0.0.1:8791     -> http://127.0.0.1:8791/v1
+        http://127.0.0.1:8791/v1  -> http://127.0.0.1:8791/v1
+        http://127.0.0.1:8791/v1/ -> http://127.0.0.1:8791/v1
     """
     root = normalize_server_root(base_url)
     if not root:

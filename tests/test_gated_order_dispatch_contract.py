@@ -5,6 +5,7 @@ branches (unapproved plan, rejected order_check) but never a successful dispatch
 These use a call log because the guarantee is about what the gate does *not*
 call, not only about the dict it returns.
 """
+import time
 from types import SimpleNamespace
 
 from app.trading.mt5_official_order_control import (
@@ -17,13 +18,32 @@ from app.trading.mt5_governance import HARD_MAX_POSITIONS, HARD_MAX_VOLUME
 
 def _grant():
     client = CoreExecutorClient(token="test-cloud-executor-token-" + "x" * 40)
-    client._post = lambda path, body: (
-        {"consumed": True, "approval_id": "apr", "trace_id": "trace"}
-        if path.endswith("/consume") else
-        {"lease_id": "lease", "trace_id": "trace"}
+    expiry = time.time() + 60
+    binding = "a" * 64
+
+    def fake_post(path, body):
+        if path.endswith("/consume"):
+            return {
+                "consumed": True, "approval_id": "apr", "trace_id": "trace",
+                "lease_id": body["lease_id"], "lease_consumed": True,
+                "mutation": "demo.order.submit", "binding_digest": binding,
+                "lease_expires_at": expiry,
+            }
+        return {
+            "lease_id": "lease", "approval_id": "apr", "trace_id": "trace",
+            "mutation": "demo.order.submit", "owner_identity": "test",
+            "binding_digest": binding, "expires_at": expiry,
+        }
+
+    client._post = fake_post
+    lease = client.acquire(
+        trace_id="trace", owner_identity="test", approval_id="apr",
+        mutation="demo.order.submit",
     )
-    lease = client.acquire(trace_id="trace", owner_identity="test")
-    consumed = client.consume(approval_id="apr", ticket={}, trace_id="trace")
+    consumed = client.consume(
+        approval_id="apr", ticket={}, trace_id="trace", lease_id="lease",
+        owner_identity="test", mutation="demo.order.submit",
+    )
     return client.execution_grant(consumed, lease, "trace")
 
 REQUEST = {"symbol": "EURUSDm", "volume": 0.01}

@@ -59,7 +59,7 @@ def _env_float(name: str, default: float) -> float:
 @dataclass(frozen=True)
 class CursorGatewayConfig:
     enabled: bool = True
-    upstream_base_url: str = "http://localhost:8000/v1"
+    upstream_base_url: str = "http://127.0.0.1:8791/v1"
     proxy_mode: bool = False
     request_timeout_s: float = 600.0
     model_passthrough: bool = True
@@ -67,7 +67,7 @@ class CursorGatewayConfig:
 
 
 def load_cursor_gateway_config() -> CursorGatewayConfig:
-    upstream = os.getenv("CURSOR_GATEWAY_BASE_URL", "http://localhost:8000/v1").rstrip("/")
+    upstream = os.getenv("CURSOR_GATEWAY_BASE_URL", "http://127.0.0.1:8791/v1").rstrip("/")
     return CursorGatewayConfig(
         enabled=_env_bool("CURSOR_GATEWAY_ENABLED", True),
         upstream_base_url=upstream,

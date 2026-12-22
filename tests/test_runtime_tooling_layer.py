@@ -45,7 +45,7 @@ class TestRuntimeProfiles:
         env = get_profile_env("cloud-server")
         assert env["NIBLIT_PROFILE"] == "cloud-server"
         assert env["NIBLIT_APP_NAME"] == "niblit-cloud-server"
-        assert env["NIBLIT_PORT"] == "8000"
+        assert env["NIBLIT_PORT"] == "8791"
 
     def test_get_profile_env_termux_local(self):
         from tools.lib.runtime_profiles import get_profile_env
@@ -83,7 +83,7 @@ class TestRuntimeProfiles:
         monkeypatch.setenv("NIBLIT_PORT", "9999")
         load_profile("cloud-server", override=True)
         # Should be overwritten with profile value
-        assert os.environ["NIBLIT_PORT"] == "8000"
+        assert os.environ["NIBLIT_PORT"] == "8791"
 
     def test_profile_summary_all_profiles(self):
         from tools.lib.runtime_profiles import KNOWN_PROFILES, profile_summary

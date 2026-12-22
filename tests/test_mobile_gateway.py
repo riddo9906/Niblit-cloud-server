@@ -83,6 +83,33 @@ def test_login_cannot_expose_broker_mutation_endpoint():
     assert "/mobile/signup" in available_paths
 
 
+def test_mobile_preview_page_has_60fps_touch_live_view_and_no_bypass_buttons():
+    page = client.get("/mobile/")
+    assert page.status_code == 200
+    html = page.text
+    assert 'value="60" selected' in html
+    assert "60 FPS" in html and "30 FPS" in html and "15 FPS" in html
+    assert "touch-action:none" in html
+    assert "desktopUnlock" not in html
+    assert "desktopStop" not in html
+    assert "Emergency Stop" not in html
+    assert "Unlock L2" not in html
+
+    script = client.get("/mobile-v2.js")
+    assert script.status_code == 200
+    js = script.text
+    assert "/mobile/desktop/live/stream" in js
+    assert "/mobile/desktop/lease" in js
+    assert "/mobile/desktop/control" in js
+    assert "operation: \"acquire\"" in js
+    assert "reason: \"disconnect\"" in js
+    assert "input.drag" in js and "input.scroll" in js and "input.right_click" in js
+    assert "input.hotkey" in js and "input.type" in js
+    assert "security.set_level" not in js
+    assert "security.emergency_stop" not in js
+    assert "/mobile/desktop/frame" not in js
+
+
 def test_private_apk_download_is_fixed_file_and_does_not_grant_access(monkeypatch, tmp_path):
     apk = tmp_path / "niblit-ai-v0.2.1-debug.apk"
     apk.write_bytes(b"fixture-apk-for-route-test")

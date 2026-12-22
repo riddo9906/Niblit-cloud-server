@@ -30,7 +30,7 @@ def run_diagnostics() -> Dict[str, Any]:
         "summary": {"passed": 0, "failed": 0, "total": 0},
     }
 
-    cloud_port = os.environ.get("NIBLIT_CLOUD_SERVER_PRIMARY_PORT", "8000")
+    cloud_port = os.environ.get("NIBLIT_CLOUD_SERVER_PRIMARY_PORT", "8791")
     llama_port = os.environ.get("NIBLIT_LLAMA_SERVER_PORT", "8080")
     cloud_url = f"http://127.0.0.1:{cloud_port}"
     llama_url = f"http://127.0.0.1:{llama_port}"

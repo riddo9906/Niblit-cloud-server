@@ -7,8 +7,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PID_FILE="${NIBLIT_RUNTIME_PID_FILE:-/tmp/niblit-cloud-runtime.pid}"
 LOG_FILE="${NIBLIT_RUNTIME_LOG_FILE:-/tmp/niblit-cloud-runtime.log}"
-HOST="${HOST:-0.0.0.0}"
-PORT="${PORT:-8000}"
+HOST="${HOST:-127.0.0.1}"
+PORT="${PORT:-8791}"
 
 start_server() {
   if [[ -f "$PID_FILE" ]] && kill -0 "$(cat "$PID_FILE")" 2>/dev/null; then

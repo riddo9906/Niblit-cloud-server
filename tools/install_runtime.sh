@@ -117,5 +117,5 @@ cat <<MSG
 
 Next:
   export PATH="$BIN_DIR:\$PATH"
-  python /app/tools/cloud_runtime_ctl.py --url http://localhost:8000 health
+  python /app/tools/cloud_runtime_ctl.py --url http://127.0.0.1:8791 health
 MSG

@@ -63,6 +63,18 @@ def test_command_is_loopback_and_carries_the_model_contract(monkeypatch, tmp_pat
     assert "0.0.0.0" not in argv
 
 
+def test_declared_port_overrides_random_port(monkeypatch, tmp_path) -> None:
+    binary = tmp_path / "llama-server.exe"
+    binary.write_bytes(b"stub")
+    model = tmp_path / "model.gguf"
+    model.write_bytes(b"GGUF")
+    monkeypatch.setenv(BIN_ENV, str(binary))
+    runtime = LlamaServerRuntime(
+        str(model), n_ctx=1024, n_threads=3, runtime_options={"port": 8767}
+    )
+    assert runtime._requested_port == 8767
+
+
 def test_weights_digest_is_the_file_digest(monkeypatch, tmp_path) -> None:
     import hashlib
 

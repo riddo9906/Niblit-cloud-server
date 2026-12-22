@@ -25,7 +25,7 @@ import urllib.request
 import urllib.error
 
 # Configuration
-LOCAL_MODEL_ENDPOINT = os.getenv("LOCAL_MODEL_ENDPOINT", "http://127.0.0.1:8000").rstrip("/")
+LOCAL_MODEL_ENDPOINT = os.getenv("LOCAL_MODEL_ENDPOINT", "http://127.0.0.1:8791").rstrip("/")
 TIMEOUT = int(os.getenv("LOCAL_MODEL_TIMEOUT", "30"))
 
 

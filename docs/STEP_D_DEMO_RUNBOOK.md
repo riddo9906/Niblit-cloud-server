@@ -128,16 +128,14 @@ Cloud default and the dev-server proxy both name `8798`.
 
 Known facts about the `8798` instance:
 
-- `GET /mcs/health` returns `200` with `order_path: false`.
-- `GET /health` returns `503` with `{"status": "degraded", "api_ready": true,
-  "inference_ready": false, "reason": "default_model_unavailable"}` when the
-  configured default model does not resolve to a registered model. That was the
-  answer on 2026-12-10. It returns `200` only when at least one model is
-  registered and the configured default model is one of them. Its own memory
-  runtime also reports `degraded` with `pgvector_not_configured`. None of this
-  blocks an MCS read; `/mcs/health` returned `200` on the same check.
-- llama.cpp on `61096` is healthy.
-- The service keeps its state in process. A restart loses that state.
+- `GET /mcs/health` and `GET /health` share one readiness check of the selected
+  read-only market source. Both return `200` with `order_path: false` when that
+  source is reachable, and `503` with `reason: market_source_unavailable` when it
+  is not. They do not report model-registry or pgvector readiness.
+- Cloud runs its own managed llama-server inference on `8791`
+  (`NIBLIT_CLOUD_INFERENCE_BACKEND=llama_server`). External llama.cpp on `8766`
+  serves the Local Model MCP on `8797`; `61096` is not a current service port.
+- The MCS service keeps its state in process. A restart loses that state.
 
 ## 3. Start order
 
@@ -280,14 +278,12 @@ the script did not have yet.
 - Trace `stepd-cycle-0931c726d370400b9ec386bd26334a4c`: order `652962481`, close
 deal `581469954`, flat, net `-0.06`, close passed on the first attempt, exit `0`.
 
-## 6. Known gap: Core dispatch proxy fields
+## 6. Resolved: Core dispatch proxy fields
 
-Core's dispatch proxy drops `action_digest` and `timeframe`, so Core's own
-dispatch audit row is missing when the Step D script calls Cloud dispatch
-directly. The defect is in the Core worktree's `modules/trading_control_api.py`,
-in the payload built by `governed_dispatch`. The next pass must add those two
-fields to that payload and send the dispatch through Core again. Do not fix it
-in the Cloud repository.
+Core's `modules/trading_control_api.py` now carries `action_digest` and
+`timeframe` in the approval payload built by `governed_dispatch` and in the
+dispatch audit record. Step D can dispatch through Core again without losing
+those fields. Do not move this fix into the Cloud repository.
 
 Proven: a cycle runs whenever the executor terminal is signed in to the demo
 account and MCS answers at `NIBLIT_MCS_BASE_URL`. MCS must be up before the

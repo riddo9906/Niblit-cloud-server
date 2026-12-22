@@ -82,23 +82,14 @@ def test_readiness_exposes_endpoint_diagnosis_and_keeps_paper_defaults():
 def test_audit_receipts_are_detached_from_caller_mutation():
     engine = GovernedWorkflowEngine()
     now = datetime(2026, 12, 2, tzinfo=timezone.utc)
-    approval = engine.issue_approval(
-        action=ActionScope.EXTERNAL_TOKEN_PROVISION,
-        scope="token:gemini-mcp",
-        environment="infra",
-        approver="operator",
-        now=now,
+    engine._record_audit(
+        actor="freebuff", action=ActionScope.EXTERNAL_TOKEN_PROVISION,
+        scope="token:gemini-mcp", approval_reference="core-only",
+        result="verified_present", correlation_id="corr-1", now=now,
     )
-    result = engine.provision_external_token(
-        actor="freebuff",
-        approval_id=approval.approval_id,
-        service_identity="gemini-mcp",
-        token_present_fn=lambda _identity: True,
-        now=now,
-    )
-    result["receipt"]["result"] = "tampered"
     exposed = engine.audit_log
     exposed[0]["result"] = "tampered_again"
     stored = engine.audit_log[0]
     assert stored["result"] == "verified_present"
-    assert {"actor", "action", "scope", "approval_reference", "timestamp", "result", "correlation_id"}.issubset(stored)
+    assert {"actor", "action", "scope", "approval_reference", "timestamp",
+            "result", "correlation_id"}.issubset(stored)

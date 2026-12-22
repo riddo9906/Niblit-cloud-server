@@ -13,6 +13,7 @@ Canonical IDs:
     gemma3-4b-it       instruction-tuned multilingual model
     llama3.2-1b        lightweight summarization agent
     qwen2.5-0.5b       lightweight classification/context agent
+    qwen2.5-0.5b-behaviour  behaviour-tuned 0.5B (behaviour LoRA v1), served on CPU
 
 Aliases are TRUTHFUL:
     llama3 -> llama3.2-1b   (an actual Llama family model — never Qwen)
@@ -33,16 +34,16 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
-# Keep the development default relative to the current user profile while
-# allowing packaged deployments to set NIBLIT_GGUF_MODEL_DIR explicitly.
-# The weights are stored on D:. Set NIBLIT_GGUF_MODEL_DIR to override; discovery
-# never scans beyond this directory and never guesses an unmatched file.
-DEFAULT_GGUF_DIR = os.getenv("DEFAULT_GGUF_DIR", "D:/models")
+# Keep the development default under the repository while allowing packaged
+# deployments to set NIBLIT_GGUF_MODEL_DIR explicitly. Discovery never scans
+# beyond this directory and never guesses an unmatched file.
+DEFAULT_GGUF_DIR = os.getenv("DEFAULT_GGUF_DIR") or str(Path(__file__).resolve().parents[1] / "models")
 
 PRIMARY_MODEL_ID = "qwen2.5-coder-3b"
 LARGE_CODER_MODEL_ID = "qwen2.5-coder-14b"
 SUMMARIZER_MODEL_ID = "llama3.2-1b"
 CONTEXT_MODEL_ID = "qwen2.5-0.5b"
+BEHAVIOUR_MODEL_ID = "qwen2.5-0.5b-behaviour"
 QWEN25_7B_MODEL_ID = "qwen2.5-7b"
 QWEN3_8B_MODEL_ID = "qwen3-8b"
 QWEN3_4B_MODEL_ID = "qwen3-4b"
@@ -57,9 +58,15 @@ DEFAULT_RUNTIME_CONTEXT = {
     LARGE_CODER_MODEL_ID: 2048,  # Separate 14B sidecar starts at a measured 2K context.
     SUMMARIZER_MODEL_ID: 8192,
     CONTEXT_MODEL_ID: 4096,
+    # The behaviour fine-tune is F16 (about 1 GB) and is served on CPU: that is
+    # the configuration proven on the standalone 8775 llama-server. Keep it off
+    # the GPU until its headroom next to the resident 3B is measured.
+    BEHAVIOUR_MODEL_ID: 4096,
     QWEN25_7B_MODEL_ID: 8192,
     QWEN3_8B_MODEL_ID: 8192,
-    QWEN3_4B_MODEL_ID: 8192,
+    # 4B chat carries the full Niblit prompt plus tool observations; 8K
+    # overflowed in live chat, so it gets the same working context as the 3B.
+    QWEN3_4B_MODEL_ID: 16384,
     QWEN3_1_7B_MODEL_ID: 8192,
     GEMMA3_4B_MODEL_ID: 8192,
 }
@@ -92,6 +99,14 @@ DEFAULT_RUNTIME_OPTIONS: dict[str, dict[str, Any]] = {
         "n_ubatch": 128,
         "use_mmap": True,
     },
+    BEHAVIOUR_MODEL_ID: {
+        "gpu_backend": "cpu",
+        "n_gpu_layers": 0,
+        "n_threads": 4,
+        "n_batch": 128,
+        "n_ubatch": 128,
+        "use_mmap": True,
+    },
     QWEN25_7B_MODEL_ID: {
         "gpu_backend": "vulkan",
         "n_gpu_layers": -1,
@@ -115,6 +130,9 @@ DEFAULT_RUNTIME_OPTIONS: dict[str, dict[str, Any]] = {
         "n_batch": 128,
         "n_ubatch": 128,
         "use_mmap": True,
+        # Declared fixed loopback port; the supervised llama-server runtime
+        # binds this port instead of picking a random free one.
+        "port": 8767,
     },
     QWEN3_1_7B_MODEL_ID: {
         "gpu_backend": "vulkan",
@@ -147,6 +165,9 @@ _MATCHERS: list[tuple[str, tuple[str, ...]]] = [
     (GEMMA3_4B_MODEL_ID, ("gemma-3-4b",)),
     (SUMMARIZER_MODEL_ID, ("llama-3.2", "1b")),
     (SUMMARIZER_MODEL_ID, ("llama3.2", "1b")),
+    # The behaviour fine-tune shares the qwen2.5-0.5b base, so its matcher must
+    # run first or the base matcher would claim it as the context model.
+    (BEHAVIOUR_MODEL_ID, ("qwen2.5-0.5b", "behaviour")),
     (CONTEXT_MODEL_ID, ("qwen2.5-0.5b",)),
 ]
 
@@ -180,6 +201,9 @@ ROLE_ALIASES: dict[str, str] = {
     "default": PRIMARY_MODEL_ID,
     "primary": PRIMARY_MODEL_ID,
     "local": PRIMARY_MODEL_ID,
+    # Stale generic llama.cpp provider name sent by older MCS narrators.
+    # Resolve to the declared primary model; never invent a new model id.
+    "llama.cpp/default": PRIMARY_MODEL_ID,
     "coder": PRIMARY_MODEL_ID,
     "large-coder": LARGE_CODER_MODEL_ID,
     "coder-14b": LARGE_CODER_MODEL_ID,
@@ -187,6 +211,9 @@ ROLE_ALIASES: dict[str, str] = {
     "summarizer": SUMMARIZER_MODEL_ID,
     "small-context": CONTEXT_MODEL_ID,
     "classifier": CONTEXT_MODEL_ID,
+    # The behaviour fine-tune is never a default: reach it by its id or these.
+    "behaviour": BEHAVIOUR_MODEL_ID,
+    "tuned": BEHAVIOUR_MODEL_ID,
     # Truthful family alias: an explicit "llama3" request maps to the actual
     # local Llama model — never to a Qwen model.
     "llama": SUMMARIZER_MODEL_ID,
@@ -214,6 +241,7 @@ RECOMMENDED_ROLE = {
     GEMMA3_4B_MODEL_ID: "instruction-multilingual",
     SUMMARIZER_MODEL_ID: "summarization-agent",
     CONTEXT_MODEL_ID: "context-agent",
+    BEHAVIOUR_MODEL_ID: "behaviour-fine-tune",
 }
 
 # Canonical registry ids. An explicit ``GGUF_MODELS_JSON`` map (normally set
@@ -264,7 +292,7 @@ class LocalModelSpec:
 
 def gguf_model_dir() -> str:
     """Authoritative local GGUF directory."""
-    return os.getenv("NIBLIT_GGUF_MODEL_DIR", DEFAULT_GGUF_DIR).strip()
+    return (os.getenv("NIBLIT_GGUF_MODEL_DIR") or DEFAULT_GGUF_DIR).strip()
 
 
 def _match_canonical_id(filename: str) -> str | None:

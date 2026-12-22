@@ -7,6 +7,8 @@ acceptance scenario exactly as the Market Desk delegate will.
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -30,6 +32,10 @@ ACCEPTED_CYCLE = {
     "exit_ask": 1.08820,
     "outcome": "target",
     "idempotency_key": "acceptance-target-0001",
+    "volatility_atr_price": 0.00018,
+    "volatility_measure": "atr14_5m",
+    "volatility_source": "test_bars",
+    "volatility_observed_at": time.time(),
 }
 
 
@@ -80,6 +86,8 @@ def test_permit_then_order_lifecycle(client):
 
     pretrade = client.post("/trading/sim/pretrade", headers=HEADERS, json={
         "symbol": "EURUSDm", "side": "long", "volume": 0.02, "stop_loss": 1.08600,
+        "volatility_atr_price": 0.00018, "volatility_measure": "atr14_5m",
+        "volatility_source": "test_bars", "volatility_observed_at": time.time(),
     }).json()
     permit = pretrade["permit"]
     assert permit["permitted"] is True

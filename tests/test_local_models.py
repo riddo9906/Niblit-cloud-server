@@ -73,6 +73,12 @@ def test_explicit_unknown_model_is_not_aliased() -> None:
     assert resolve_alias("nonexistent-model-xyz") == "nonexistent-model-xyz"
 
 
+def test_stale_llama_cpp_default_alias_resolves_to_primary_model() -> None:
+    """The old MCS narrator name resolves to the declared primary model."""
+    assert is_known_alias("llama.cpp/default")
+    assert resolve_alias("llama.cpp/default") == PRIMARY_MODEL_ID
+
+
 def test_gguf_dir_from_env(tmp_path, monkeypatch) -> None:
     """The GGUF directory should be configurable via env var."""
     monkeypatch.setenv("NIBLIT_GGUF_MODEL_DIR", str(tmp_path))
@@ -101,6 +107,18 @@ def test_local_model_profiles_match_verified_vulkan_baseline(tmp_path, monkeypat
         assert options["n_batch"] == 128
         assert options["n_ubatch"] == 128
     assert specs[PRIMARY_MODEL_ID].runtime_options["n_threads"] == 6
+
+def test_qwen3_4b_profile_declares_port_and_context(tmp_path, monkeypatch) -> None:
+    from app.local_models import QWEN3_4B_MODEL_ID
+    (tmp_path / "Qwen3-4B-Q4_K_M.gguf").write_bytes(b"test-fixture")
+    monkeypatch.setenv("NIBLIT_GGUF_MODEL_DIR", str(tmp_path))
+    specs = discover_local_models()
+    spec = specs[QWEN3_4B_MODEL_ID]
+    assert spec.runtime_context_limit == 16384
+    assert spec.runtime_options["n_threads"] == 6
+    assert spec.runtime_options["n_gpu_layers"] == -1
+    assert spec.runtime_options["port"] == 8767
+
 
 def test_four_model_catalog_including_14b(tmp_path, monkeypatch):
     from app.local_models import LARGE_CODER_MODEL_ID

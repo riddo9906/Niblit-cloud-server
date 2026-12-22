@@ -61,6 +61,29 @@ def test_models_list():
     assert payload["data"][0]["object"] == "model"
 
 
+def test_unknown_model_error_names_the_declared_model_ids():
+    client, _ = make_client()
+    response = client.post(
+        "/v1/chat/completions",
+        json={
+            "model": "not-a-real-model",
+            "messages": [{"role": "user", "content": "hello"}],
+        },
+    )
+    assert response.status_code == 404
+    message = response.json()["error"]["message"]
+    assert "not-a-real-model" in message
+    assert "Available models: demo-model" in message
+
+
+def test_stale_llama_cpp_default_model_resolves_to_declared_default():
+    manager = ModelManager(
+        model_map={"qwen2.5-coder-3b": "/tmp/demo.gguf"},
+        default_model="qwen2.5-coder-3b",
+    )
+    assert manager.resolve_model_id("llama.cpp/default", None) == "qwen2.5-coder-3b"
+
+
 def test_chat_completions_hf_route():
     client, manager = make_client()
     response = client.post(

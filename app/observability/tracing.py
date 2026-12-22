@@ -34,18 +34,36 @@ def sanitize_span_attributes(attrs: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def otlp_traces_endpoint() -> str:
-    base = (os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT") or "http://127.0.0.1:4318").strip().rstrip("/")
+    """Return the OTLP/HTTP traces URL, or "" when no collector is configured.
+
+    Export is opt-in. Without an explicit endpoint this returns empty so the
+    service does not retry a collector that was never deployed (the log spam
+    to 127.0.0.1:4318 when nothing listens there).
+    """
+    base = (
+        os.getenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+        or os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
+        or ""
+    ).strip().rstrip("/")
+    if not base:
+        return ""
     return base if base.endswith("/v1/traces") else f"{base}/v1/traces"
 
 
 def init_tracing(service_name: str = "niblit-cloud-server") -> dict[str, Any]:
     global _TRACING_INITIALIZED
+    endpoint = otlp_traces_endpoint()
     status: dict[str, Any] = {
         "service_name": service_name,
-        "otlp_endpoint": otlp_traces_endpoint(),
+        "otlp_endpoint": endpoint,
         "sdk_available": False,
         "initialized": _TRACING_INITIALIZED,
     }
+    if not endpoint:
+        # No collector configured: do not create an exporter that would retry
+        # an absent port forever. This is the safe default.
+        status["exporter"] = "disabled"
+        return status
     try:
         from opentelemetry import trace
         from opentelemetry.sdk.resources import Resource
@@ -63,7 +81,7 @@ def init_tracing(service_name: str = "niblit-cloud-server") -> dict[str, Any]:
     try:
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
-        exporter = OTLPSpanExporter(endpoint=otlp_traces_endpoint())
+        exporter = OTLPSpanExporter(endpoint=endpoint)
         provider.add_span_processor(BatchSpanProcessor(exporter))
         status["exporter"] = "otlp_http"
     except Exception:

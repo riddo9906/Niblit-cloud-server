@@ -10,30 +10,25 @@ from app.trading.governed_workflows import (
 )
 
 
-def test_external_token_and_restart_and_mcp_diagnosis():
+def test_non_broker_workflows_fail_closed_without_cloud_authority():
     engine = GovernedWorkflowEngine()
     now = datetime(2026, 12, 2, 6, 0, tzinfo=timezone.utc)
 
-    # Missing token detected without exposing secret values
-    tok_apr = engine.issue_approval(
-        action=ActionScope.EXTERNAL_TOKEN_PROVISION,
-        scope="token:mcp_gateway",
-        environment="infra",
-        approver="operator",
-        now=now,
-    )
+    with pytest.raises(RuntimeError, match="cloud_approval_authority_removed"):
+        engine.issue_approval(
+            action=ActionScope.EXTERNAL_TOKEN_PROVISION,
+            scope="token:mcp_gateway", environment="infra",
+            approver="operator", now=now,
+        )
+
     missing = engine.provision_external_token(
-        actor="freebuff",
-        approval_id=tok_apr.approval_id,
-        service_identity="mcp_gateway",
-        token_present_fn=lambda _: False,
+        actor="freebuff", approval_id="core-only", service_identity="mcp_gateway",
+        token_present_fn=lambda _: pytest.fail("token probe must not run"),
         now=now,
     )
     assert missing["provisioned"] is False
-    assert missing["receipt"]["result"] == "missing_external_token"
-    assert "secret" not in missing["receipt"]["actor"]
+    assert missing["receipt"]["result"] == "cloud_approval_authority_removed"
 
-    # Restart rejected when a fresh PID snapshot differs from the approved plan
     observed = {
         "niblit-core": {"port": 8801, "pid": 18468},
         "niblit-mcp-gateway": {"port": 8794, "pid": 4404},
@@ -41,45 +36,27 @@ def test_external_token_and_restart_and_mcp_diagnosis():
     plan = build_restart_plan_manifest(observed_services=observed, change_id="chg-01")
     plan["execution_authorized"] = True
     plan["restart_allowed"] = True
-    rst_apr = engine.issue_approval(
-        action=ActionScope.SERVICE_RESTART,
-        scope="service_restart",
-        environment="infra",
-        approver="operator",
-        binding=plan,
-        now=now,
-    )
     mismatch = engine.execute_service_restart(
-        actor="freebuff",
-        approval_id=rst_apr.approval_id,
-        approved_plan=plan,
+        actor="freebuff", approval_id="core-only", approved_plan=plan,
         actual_services={"niblit-core": 18468},
         actual_service_ports={"niblit-core": 8801},
-        restart_fn=lambda _: True,
+        restart_fn=lambda _: pytest.fail("restart must not run"),
         now=now,
     )
     assert mismatch["restarted"] is False
-    assert mismatch["receipt"]["result"] == "rejected_service_state_mismatch"
+    assert mismatch["receipt"]["result"] == "cloud_approval_authority_removed"
 
-    # Local health independent from external CONNECTION_CLOSED diagnosis
-    mcp_apr = engine.issue_approval(
-        action=ActionScope.MCP_EXTERNAL_VERIFY,
-        scope="mcp_connectivity",
-        environment="infra",
-        approver="operator",
-        now=now,
-    )
     probe = engine.verify_mcp_connectivity(
-        actor="freebuff",
-        approval_id=mcp_apr.approval_id,
-        local_health_fn=lambda: {"8801": True, "8794": True},
-        external_probe_fn=lambda: {"ok": False, "error": "CONNECTION_CLOSED"},
+        actor="freebuff", approval_id="core-only",
+        local_health_fn=lambda: pytest.fail("local probe must not run"),
+        external_probe_fn=lambda: pytest.fail("external probe must not run"),
         now=now,
     )
-    assert probe["local_health"] == {"8801": True, "8794": True}
+    assert probe["local_health"] == {}
     assert probe["external_ok"] is False
     assert probe["auto_restarted"] is False
-    assert probe["diagnosis"]["category"] == "tunnel_or_origin_connection_closed"
+    assert probe["receipt"]["result"] == "cloud_approval_authority_removed"
+    assert engine.verify_audit_chain()["valid"] is True
 
 
 def test_cloud_local_trading_authority_is_disabled():
@@ -88,7 +65,7 @@ def test_cloud_local_trading_authority_is_disabled():
     broker_calls = []
 
     for environment in ("demo", "live"):
-        with pytest.raises(RuntimeError, match="Niblit Core"):
+        with pytest.raises(RuntimeError, match="cloud_approval_authority_removed"):
             engine.execute_order_dispatch(
                 actor="strategy", environment=environment, approval_id=None,
                 order_request=order, precheck_fn=lambda _: True,
@@ -99,7 +76,7 @@ def test_cloud_local_trading_authority_is_disabled():
         (ActionScope.TRADING_DEMO_DISPATCH, "demo"),
         (ActionScope.TRADING_LIVE_DISPATCH, "live"),
     ):
-        with pytest.raises(RuntimeError, match="Niblit Core"):
+        with pytest.raises(RuntimeError, match="cloud_approval_authority_removed"):
             engine.issue_approval(
                 action=action, scope="Broker dispatch", environment=environment,
                 approver="operator", binding=order,
@@ -107,7 +84,7 @@ def test_cloud_local_trading_authority_is_disabled():
     assert broker_calls == []
 
 
-def test_screenshot_capture_approval_and_expiry():
+def test_screenshot_capture_fails_closed_without_cloud_authority():
     engine = GovernedWorkflowEngine()
     now = datetime(2026, 12, 2, 6, 0, tzinfo=timezone.utc)
     req = {
@@ -117,49 +94,14 @@ def test_screenshot_capture_approval_and_expiry():
         "redact_account": True,
         "storage_path": r"D:\NiblitAIOS\integrations\freebuff\test-artifacts\ui.png",
     }
-
-    unapproved = engine.execute_screenshot_capture(
-        actor="freebuff",
-        approval_id=None,
-        capture_request=req,
-        capture_fn=lambda r: r["storage_path"],
-        now=now,
+    result = engine.execute_screenshot_capture(
+        actor="freebuff", approval_id="core-only", capture_request=req,
+        capture_fn=lambda r: pytest.fail("capture must not run"), now=now,
     )
-    assert unapproved["captured"] is False
-    assert unapproved["status"] == "approval_required"
-
-    apr = engine.issue_approval(
-        action=ActionScope.DESKTOP_SCREENSHOT_CAPTURE,
-        scope="desktop_screenshot",
-        environment="desktop",
-        approver="operator",
-        ttl_seconds=30,
-        binding=req,
-        now=now,
-    )
-    expired = engine.execute_screenshot_capture(
-        actor="freebuff",
-        approval_id=apr.approval_id,
-        capture_request=req,
-        capture_fn=lambda r: r["storage_path"],
-        now=now + timedelta(seconds=60),
-    )
-    assert expired["captured"] is False
-    assert expired["status"] == "approval_required"
-
-    approved = engine.execute_screenshot_capture(
-        actor="freebuff",
-        approval_id=apr.approval_id,
-        capture_request=req,
-        capture_fn=lambda r: r["storage_path"],
-        now=now + timedelta(seconds=5),
-    )
-    assert approved["captured"] is True
-    assert approved["saved_path"].startswith("D:\\")
-    assert all(
-        {"actor", "action", "scope", "approval_reference", "timestamp", "result", "correlation_id"}.issubset(e.keys())
-        for e in engine.audit_log
-    )
+    assert result["captured"] is False
+    assert result["status"] == "cloud_approval_authority_removed"
+    assert result["receipt"]["result"] == "cloud_approval_authority_removed"
+    assert engine.verify_audit_chain()["valid"] is True
 
 
 def test_end_to_end_gate_readiness_and_release_manifest():

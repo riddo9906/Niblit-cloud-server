@@ -457,18 +457,23 @@ def test_replayed_approval_is_refused_with_409(monkeypatch) -> None:
         def __init__(self, **_kwargs) -> None:
             pass
 
-        def acquire(self, *, trace_id, owner_identity, ttl_seconds=60, mutation=None):
-            return {"lease_id": "lease-1", "trace_id": trace_id}
+        def acquire(self, *, trace_id, owner_identity, approval_id,
+                    ttl_seconds=60, mutation=None):
+            return {"lease_id": "lease-1", "trace_id": trace_id,
+                    "approval_id": approval_id, "mutation": mutation,
+                    "owner_identity": owner_identity}
 
         def heartbeat(self, **_kwargs):
             return {}
 
-        def consume(self, *, approval_id, ticket, trace_id):
+        def consume(self, *, approval_id, ticket, trace_id, lease_id,
+                    owner_identity, mutation="demo.order.submit"):
             if type(self).consumed:
                 raise CoreExecutorRefused("already_consumed", 409)
             type(self).consumed += 1
             return {"consumed": True, "approval_id": approval_id,
-                    "trace_id": trace_id}
+                    "trace_id": trace_id, "lease_id": lease_id,
+                    "lease_consumed": True, "mutation": mutation}
 
         def execution_grant(self, consumed, lease, trace_id):
             return object()

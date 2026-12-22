@@ -8,6 +8,8 @@ import numpy as np
 import onnxruntime as ort
 from transformers import AutoTokenizer
 
+from app.config import default_onnx_model_dir
+
 
 def mean_pool_l2_normalize(
     token_embeddings: np.ndarray, attention_mask: np.ndarray
@@ -39,8 +41,8 @@ class EmbedLatencyBenchmark:
 
 
 class OnnxEmbedder:
-    def __init__(self, model_dir: Path | str = Path(r"D:\models\onnx\e5-small")) -> None:
-        self.model_dir = Path(model_dir)
+    def __init__(self, model_dir: Path | str | None = None) -> None:
+        self.model_dir = Path(model_dir or default_onnx_model_dir())
         onnx_file = self.model_dir / "model.onnx"
         if not onnx_file.exists():
             raise FileNotFoundError(f"ONNX model not found at {onnx_file}")

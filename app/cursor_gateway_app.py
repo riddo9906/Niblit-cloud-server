@@ -6,7 +6,7 @@ on the main server:
     uvicorn app.cursor_gateway_app:app --host 0.0.0.0 --port 8001
 
 Point Cursor at ``http://localhost:8001/v1`` and set
-``CURSOR_GATEWAY_BASE_URL=http://localhost:8000/v1``.
+``CURSOR_GATEWAY_BASE_URL=http://127.0.0.1:8791/v1``.
 """
 
 from __future__ import annotations

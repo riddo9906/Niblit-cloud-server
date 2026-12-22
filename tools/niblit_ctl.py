@@ -22,7 +22,7 @@ def _print(resp, output_mode: str, client: SidecarClient) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="niblit_ctl", description="Niblit sidecar/runtime control CLI")
-    parser.add_argument("--url", default=os.getenv("NIBLIT_CLOUD_URL", "http://localhost:8000"))
+    parser.add_argument("--url", default=os.getenv("NIBLIT_CLOUD_URL", "http://127.0.0.1:8791"))
     parser.add_argument("--socket", default=os.getenv("NIBLIT_UNIX_SOCKET", ""))
     parser.add_argument("--tcp-host", default=os.getenv("NIBLIT_TCP_ADMIN_HOST", ""))
     parser.add_argument("--tcp-port", type=int, default=int(os.getenv("NIBLIT_TCP_ADMIN_PORT", "0")))

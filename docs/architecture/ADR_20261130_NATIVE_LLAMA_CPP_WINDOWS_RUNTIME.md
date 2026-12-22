@@ -3,6 +3,8 @@
 Date: 2026-11-30
 Status: Implemented in source; runtime acceptance pending.
 
+> Updated 2026-12-17: the managed llama.cpp source/build tree is now `D:\NiblitAIOS\toolchains\llama.cpp` as recorded in `config/llama-runtime.windows.json`; the path below is the original ADR path.
+
 ## Decision
 Niblit Cloud uses the existing llama.cpp source/build tree at
 `C:\Users\Riyaad\llama_migration\llama.cpp`. It does not use a Docker

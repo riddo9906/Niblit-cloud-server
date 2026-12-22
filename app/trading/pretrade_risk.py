@@ -70,6 +70,9 @@ REASON_CORRELATED = "correlated_exposure_limit_exceeded"
 REASON_MARGIN = "margin_limit_exceeded"
 REASON_RISK_BUDGET = "risk_budget_exceeded"
 REASON_COST_UNAVAILABLE = "cost_input_unavailable"
+REASON_VOLATILITY_MISSING = "volatility_not_observable"
+REASON_VOLATILITY_STALE = "stale_volatility"
+REASON_VOLATILITY_HIGH = "volatility_limit_exceeded"
 REASON_ENGINE_ERROR = "pretrade_engine_error"
 
 _EPS = 1e-9
@@ -128,6 +131,22 @@ class ConversionInput:
 
 
 @dataclass(frozen=True)
+class VolatilityInput:
+    """A market-volatility measurement with provenance and a freshness window.
+
+    ``value_price`` is the measured average true range in quote-price units.
+    The risk engine converts it to points with the instrument point and checks
+    it against the configured cap.
+    """
+
+    value_price: float | None = None
+    measure: str = "atr14_5m"
+    source: str = ""
+    observed_at: float = 0.0
+    max_age_seconds: float = 1800.0
+
+
+@dataclass(frozen=True)
 class CostInputs:
     """Explicit cost configuration. Absence is meaningful, not zero.
 
@@ -160,6 +179,7 @@ class PositionExposure:
 class RiskLimits:
     max_volume: float = 0.10
     max_spread_points: float = 20.0
+    max_volatility_points: float | None = None
     max_positions: int = 3
     max_positions_per_instrument: int = 1
     max_instrument_volume: float = 0.10
@@ -197,6 +217,10 @@ class RiskLimits:
             raise PreTradeError("invalid_limits", "session_start_hour_utc")
         if not 0 <= self.session_end_hour_utc <= 24:
             raise PreTradeError("invalid_limits", "session_end_hour_utc")
+        if self.max_volatility_points is not None:
+            if not _finite(self.max_volatility_points) or float(self.max_volatility_points) <= 0:
+                raise PreTradeError("invalid_limits",
+                                    f"max_volatility_points={self.max_volatility_points!r}")
         if self.max_positions < 1 or self.max_positions_per_instrument < 1:
             raise PreTradeError("invalid_limits", "position limits")
 
@@ -224,6 +248,7 @@ class PreTradeRequest:
     max_quote_age_seconds: float = 5.0
     conversions: tuple[ConversionInput, ...] = ()
     open_positions: tuple[PositionExposure, ...] = ()
+    volatility: VolatilityInput | None = None
     limits: RiskLimits = field(default_factory=RiskLimits)
     costs: CostInputs = field(default_factory=CostInputs)
     session_hour_utc: int = 0
@@ -297,6 +322,9 @@ class RiskPermit:
     inputs_digest: str
     issued_at: float
     expires_at: float
+    volatility_points: float | None = None
+    volatility_measure: str = ""
+    volatility_source: str = ""
     environment: str = "desktop-evaluation"
     consumed_at: float | None = None
     engine_version: str = ENGINE_VERSION
@@ -324,6 +352,9 @@ class RiskPermit:
             "max_loss_at_stop": round(self.max_loss_at_stop, 6),
             "risk_fraction": round(self.risk_fraction, 10),
             "spread_points": round(self.spread_points, 6),
+            "volatility_points": self.volatility_points,
+            "volatility_measure": self.volatility_measure,
+            "volatility_source": self.volatility_source,
             "costs": self.costs.to_dict(),
             "inputs_digest": self.inputs_digest,
             "issued_at": self.issued_at,
@@ -429,6 +460,31 @@ class PreTradeRiskEngine:
         else:
             check("spread_observable", False, REASON_SPREAD_MISSING, "bid/ask unavailable")
 
+        volatility_points_value: float | None = None
+        volatility_cap = limits.max_volatility_points
+        if volatility_cap is not None:
+            volatility = request.volatility
+            observable = (
+                volatility is not None
+                and volatility.value_price is not None
+                and _finite(volatility.value_price)
+                and float(volatility.value_price) > 0
+                and bool(volatility.source)
+            )
+            check("volatility_observable", observable, REASON_VOLATILITY_MISSING,
+                  f"measure={getattr(volatility, 'measure', '') or 'none'} "
+                  f"source={getattr(volatility, 'source', '') or 'none'}")
+            if observable:
+                volatility_points_value = float(volatility.value_price) / point if point else 0.0
+                vol_observed = float(volatility.observed_at or 0.0)
+                vol_fresh = _finite(vol_observed) and (stamp - vol_observed) <= float(volatility.max_age_seconds)
+                check("volatility_fresh", vol_fresh, REASON_VOLATILITY_STALE,
+                      f"age={stamp - vol_observed:.1f}s max={volatility.max_age_seconds}s "
+                      f"measure={volatility.measure}")
+                check("volatility_limit", volatility_points_value <= float(volatility_cap) + _EPS,
+                      REASON_VOLATILITY_HIGH,
+                      f"volatility={volatility_points_value:.1f}pt limit={volatility_cap}pt")
+
         equity_ok = _finite(request.account_equity) and request.account_equity > 0
         check("account_equity", equity_ok, REASON_MISSING_ACCOUNT, repr(request.account_equity))
         if not equity_ok:
@@ -521,6 +577,9 @@ class PreTradeRiskEngine:
             risk_fraction=risk_fraction,
             spread_points=spread_points,
             costs=costs,
+            volatility_points=volatility_points_value,
+            volatility_measure=(request.volatility.measure if request.volatility else ""),
+            volatility_source=(request.volatility.source if request.volatility else ""),
             inputs_digest=_digest(self._request_payload(request)),
             issued_at=stamp,
             expires_at=stamp + limits.permit_ttl_seconds,
@@ -739,9 +798,21 @@ class PreTradeRiskEngine:
                 {"symbol": p.symbol, "side": p.side, "volume": p.volume, "entry_price": p.entry_price}
                 for p in request.open_positions
             ],
+            "volatility": (
+                {
+                    "value_price": request.volatility.value_price,
+                    "measure": request.volatility.measure,
+                    "source": request.volatility.source,
+                    "observed_at": request.volatility.observed_at,
+                    "max_age_seconds": request.volatility.max_age_seconds,
+                }
+                if request.volatility is not None
+                else None
+            ),
             "limits": {
                 "max_volume": request.limits.max_volume,
                 "max_spread_points": request.limits.max_spread_points,
+                "max_volatility_points": request.limits.max_volatility_points,
                 "max_positions": request.limits.max_positions,
                 "max_instrument_volume": request.limits.max_instrument_volume,
                 "max_gross_notional_fraction": request.limits.max_gross_notional_fraction,

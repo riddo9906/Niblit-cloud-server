@@ -29,7 +29,7 @@ Commands
 
 Environment variables
 ---------------------
-    NIBLIT_CLOUD_URL    — runtime base URL (default: http://localhost:8000)
+    NIBLIT_CLOUD_URL    — runtime base URL (default: http://127.0.0.1:8791)
     NIBLIT_ADMIN_TOKEN  — bearer token for authenticated endpoints
     NIBLIT_UNIX_SOCKET  — UNIX domain socket path (overrides HTTP)
     NIBLIT_TCP_ADMIN_HOST / NIBLIT_TCP_ADMIN_PORT — optional TCP admin control transport
@@ -229,8 +229,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--url",
-        default=os.getenv("NIBLIT_CLOUD_URL", "http://localhost:8000"),
-        help="Runtime base URL (default: http://localhost:8000 or NIBLIT_CLOUD_URL)",
+        default=os.getenv("NIBLIT_CLOUD_URL", "http://127.0.0.1:8791"),
+        help="Runtime base URL (default: http://127.0.0.1:8791 or NIBLIT_CLOUD_URL)",
     )
     parser.add_argument(
         "--token",

@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from typing import Any, Iterator, Optional
 
 # Default configuration from environment
-LOCAL_MODEL_ENDPOINT = os.getenv("LOCAL_MODEL_ENDPOINT", "http://127.0.0.1:8000").rstrip("/")
+LOCAL_MODEL_ENDPOINT = os.getenv("LOCAL_MODEL_ENDPOINT", "http://127.0.0.1:8791").rstrip("/")
 LOCAL_MODEL_CHAT_ENDPOINT = os.getenv("LOCAL_MODEL_CHAT_ENDPOINT", "/v1/chat/completions")
 LOCAL_MODEL_COMPLETION_ENDPOINT = os.getenv("LOCAL_MODEL_COMPLETION_ENDPOINT", "/v1/completions")
 LOCAL_MODEL_DEFAULT_TEMPERATURE = float(os.getenv("LOCAL_MODEL_DEFAULT_TEMPERATURE", "0.7"))

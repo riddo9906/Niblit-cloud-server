@@ -674,7 +674,7 @@ def governed_order_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
         DispatchRefused, build_order_request, dispatch as mt5_send,
         enforce_operator_caps, precheck as mt5_precheck,
     )
-    from .mt5_executor_terminal import ExecutorTerminalError, initialize_executor_terminal
+    from .trade_executor import TradeExecutorError, initialize_trade_terminal
 
     actor = str(payload.get("actor") or "operator")[:80]
     approval_id = str(payload.get("approval_id") or "").strip()
@@ -766,9 +766,10 @@ def governed_order_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
     try:
         import MetaTrader5 as mt5_module  # type: ignore
         mt5 = mt5_module
-        terminal_identity = initialize_executor_terminal(mt5)
+        terminal_identity = initialize_trade_terminal("demo", mt5)
         lease = client.acquire(
-            trace_id=trace_id, owner_identity=terminal_identity["identity"], ttl_seconds=60
+            trace_id=trace_id, owner_identity=terminal_identity["identity"],
+            approval_id=approval_id, ttl_seconds=60, mutation="demo.order.submit",
         )
         # The precheck reads live broker positions and applies the canonical caps.
         built = build_order_request(mt5, order_request)
@@ -789,7 +790,9 @@ def governed_order_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
         client.heartbeat(lease_id=lease["lease_id"],
                          owner_identity=terminal_identity["identity"], trace_id=trace_id)
         consumed = client.consume(
-            approval_id=approval_id, ticket=actual_ticket, trace_id=trace_id
+            approval_id=approval_id, ticket=actual_ticket, trace_id=trace_id,
+            lease_id=lease["lease_id"], owner_identity=terminal_identity["identity"],
+            mutation="demo.order.submit",
         )
         client.heartbeat(lease_id=lease["lease_id"],
                          owner_identity=terminal_identity["identity"], trace_id=trace_id)
@@ -867,7 +870,7 @@ def governed_order_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
         headers = {"Retry-After": exc.retry_after} if exc.retry_after else None
         raise HTTPException(status_code=exc.status_code, detail={"code": exc.code},
                             headers=headers) from exc
-    except (DispatchRefused, ExecutorTerminalError) as exc:
+    except (DispatchRefused, TradeExecutorError) as exc:
         code = exc.code if hasattr(exc, "code") else str(exc)
         receipt("refused", code, {"trace_id": trace_id})
         raise HTTPException(status_code=409, detail={"code": code}) from exc
@@ -875,7 +878,7 @@ def governed_order_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
         receipt("refused", "mt5_python_package_unavailable")
         raise HTTPException(status_code=503, detail={"code": "mt5_python_package_unavailable"}) from exc
     finally:
-        if lease is not None and not lease_released:
+        if lease is not None and not lease_released and not lease_consumed:
             try:
                 client.release(lease_id=lease["lease_id"],
                                owner_identity=str(terminal_identity["identity"]), trace_id=trace_id)
@@ -888,6 +891,18 @@ def governed_order_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
                 pass
 
 
+@router.post("/governed/trade/dispatch", dependencies=_CONTROL)
+def governed_trade_dispatch(payload: dict[str, Any]) -> dict[str, Any]:
+    """One thin trade path: Core approval + lease, fixed caps, portable terminal, broker read-back."""
+    from .trade_executor import TradeExecutorError, dispatch_trade
+
+    try:
+        result = dispatch_trade(dict(payload))
+    except TradeExecutorError as exc:
+        raise HTTPException(status_code=exc.status, detail={"code": exc.code, "detail": exc.detail}) from exc
+    return result
+
+
 @router.post("/governed/flatten", dependencies=_CONTROL)
 def governed_position_flatten(payload: dict[str, Any]) -> dict[str, Any]:
     """Close exactly one demo position: its own Core lease, the opening trace."""
@@ -896,8 +911,11 @@ def governed_position_flatten(payload: dict[str, Any]) -> dict[str, Any]:
     from .executor_core_client import CoreExecutorClient, CoreExecutorRefused
     from .governed_workflows import ActionScope, get_governed_workflow_engine
     from .mt5_dispatch import DispatchRefused
-    from .mt5_executor_terminal import ExecutorTerminalError, initialize_executor_terminal
-    from .mt5_flatten import CLOSE_MUTATION, build_flatten_ticket, dispatch_flatten
+    from .trade_executor import TradeExecutorError, initialize_trade_terminal
+    from .mt5_flatten import (
+        CLOSE_MUTATION, build_flatten_ticket, dispatch_flatten,
+        validate_flatten_ticket,
+    )
     from .mt5_official_order_control import build_mt5_close_position_request
 
     actor = str(payload.get("actor") or "operator")[:80]
@@ -931,6 +949,7 @@ def governed_position_flatten(payload: dict[str, Any]) -> dict[str, Any]:
     mt5 = None
     terminal_identity = None
     lease_released = False
+    lease_consumed = False
     engine = get_governed_workflow_engine()
 
     def receipt(result: str, reason: str, detail: dict[str, Any] | None = None) -> bool:
@@ -951,29 +970,45 @@ def governed_position_flatten(payload: dict[str, Any]) -> dict[str, Any]:
     try:
         import MetaTrader5 as mt5_module  # type: ignore
         mt5 = mt5_module
-        terminal_identity = initialize_executor_terminal(mt5)
+        terminal_identity = initialize_trade_terminal("demo", mt5)
+        approved_ticket = None
+        ticket_payload = payload.get("ticket")
+        if ticket_payload is not None:
+            approved_ticket = validate_flatten_ticket(
+                mt5, ticket=ticket_payload, symbol=symbol,
+                position_ticket=position_ticket, position_type=position_type,
+                volume=volume, executing_identity=terminal_identity["identity"],
+            )
         # A close is a different mutation; a submit lease must not cover it.
         lease = client.acquire(
             trace_id=trace_id, owner_identity=terminal_identity["identity"],
-            ttl_seconds=60, mutation=CLOSE_MUTATION,
+            approval_id=approval_id, ttl_seconds=60, mutation=CLOSE_MUTATION,
         )
         built = build_mt5_close_position_request(
             mt5, symbol=symbol, position_ticket=position_ticket,
             position_type=position_type, volume=volume, trace_id=trace_id,
         )
-        ticket = build_flatten_ticket(
-            mt5, symbol=symbol, position_ticket=position_ticket,
-            position_type=position_type, volume=volume,
-            executing_identity=terminal_identity["identity"],
-        )
+        if approved_ticket is not None:
+            built["price"] = float(approved_ticket["price"])
+            built["deviation"] = max(200, int(built.get("deviation") or 0))
+            ticket = approved_ticket
+        else:
+            ticket = build_flatten_ticket(
+                mt5, symbol=symbol, position_ticket=position_ticket,
+                position_type=position_type, volume=volume,
+                executing_identity=terminal_identity["identity"],
+            )
         client.heartbeat(lease_id=lease["lease_id"],
                          owner_identity=terminal_identity["identity"], trace_id=trace_id)
         consumed = client.consume(
-            approval_id=approval_id, ticket=ticket, trace_id=trace_id
+            approval_id=approval_id, ticket=ticket, trace_id=trace_id,
+            lease_id=lease["lease_id"], owner_identity=terminal_identity["identity"],
+            mutation=CLOSE_MUTATION,
         )
-        client.heartbeat(lease_id=lease["lease_id"],
-                         owner_identity=terminal_identity["identity"], trace_id=trace_id)
-        core_grant = client.execution_grant(consumed, lease, trace_id)
+        # Consumption turns the lease into a consumed single-use lease; it is
+        # not held anymore, so there is no heartbeat or release after this point.
+        lease_consumed = True
+        core_grant = client.execution_grant(consumed, lease, trace_id, mutation=CLOSE_MUTATION)
         result = dispatch_flatten(
             mt5, symbol=symbol, position_ticket=position_ticket,
             position_type=position_type, volume=volume, trace_id=trace_id,
@@ -1000,7 +1035,7 @@ def governed_position_flatten(payload: dict[str, Any]) -> dict[str, Any]:
         headers = {"Retry-After": exc.retry_after} if exc.retry_after else None
         raise HTTPException(status_code=exc.status_code, detail={"code": exc.code},
                             headers=headers) from exc
-    except (DispatchRefused, ExecutorTerminalError) as exc:
+    except (DispatchRefused, TradeExecutorError) as exc:
         code = exc.code if hasattr(exc, "code") else str(exc)
         receipt("refused", code, {"trace_id": trace_id})
         raise HTTPException(status_code=409, detail={"code": code}) from exc

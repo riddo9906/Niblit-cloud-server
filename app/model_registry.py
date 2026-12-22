@@ -154,7 +154,7 @@ class ModelRegistry:
 
         # Ollama — discover ACTUAL models from the live daemon instead of
         # advertising a hardcoded ID that may not exist.
-        ollama_url = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").strip().rstrip("/")
+        ollama_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11435").strip().rstrip("/")
         for model_id in _discover_ollama_models(ollama_url):
             self.register(RegisteredModel(
                 name=model_id,

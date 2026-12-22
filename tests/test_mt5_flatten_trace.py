@@ -8,6 +8,7 @@ what the broker saw rather than by a returned field.
 
 from __future__ import annotations
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -22,15 +23,34 @@ TRACE = "trace-flatten-0001"
 BUY, SELL = 0, 1
 
 
-def _grant(trace: str = TRACE):
+def _grant(trace: str = TRACE, mutation: str = CLOSE_MUTATION):
     client = CoreExecutorClient(token="test-cloud-executor-token-" + "x" * 40)
-    client._post = lambda path, body: (
-        {"consumed": True, "approval_id": "apr", "trace_id": trace}
-        if path.endswith("/consume") else
-        {"lease_id": "lease", "trace_id": trace}
+    expiry = time.time() + 60
+    binding = "a" * 64
+
+    def fake_post(path, body):
+        if path.endswith("/consume"):
+            return {
+                "consumed": True, "approval_id": "apr", "trace_id": trace,
+                "lease_id": body["lease_id"], "lease_consumed": True,
+                "mutation": mutation, "binding_digest": binding,
+                "lease_expires_at": expiry,
+            }
+        return {
+            "lease_id": "lease", "approval_id": "apr", "trace_id": trace,
+            "mutation": mutation, "owner_identity": "test",
+            "binding_digest": binding, "expires_at": expiry,
+        }
+
+    client._post = fake_post
+    lease = client.acquire(
+        trace_id=trace, owner_identity="test", approval_id="apr",
+        mutation=mutation,
     )
-    lease = client.acquire(trace_id=trace, owner_identity="test")
-    consumed = client.consume(approval_id="apr", ticket={}, trace_id=trace)
+    consumed = client.consume(
+        approval_id="apr", ticket={}, trace_id=trace, lease_id="lease",
+        owner_identity="test", mutation=mutation,
+    )
     return client.execution_grant(consumed, lease, trace)
 
 
@@ -94,9 +114,10 @@ class _FakeMT5:
 
 
 def _open(fake: _FakeMT5, trace: str = TRACE):
-    request = {"symbol": "ETHUSDm", "side": "buy", "volume": 0.01}
+    request = {"symbol": "ETHUSDm", "side": "buy", "volume": 0.01,
+               "stop_loss": 1600.0, "take_profit": 1700.0}
     built = build_order_request(fake, request)
-    return dispatch(fake, request, core_grant=_grant(trace), built_request=built)
+    return dispatch(fake, request, core_grant=_grant(trace, "demo.order.submit"), built_request=built)
 
 
 def test_one_position_opens_and_flattens_on_the_same_trace():
@@ -167,10 +188,18 @@ def test_flatten_requires_a_core_execution_grant():
 def test_flatten_leases_its_own_core_mutation():
     bodies: list[dict] = []
     client = CoreExecutorClient(token="test-cloud-executor-token-" + "x" * 40)
+    expiry = time.time() + 60
+    binding = "a" * 64
     client._post = lambda path, body: bodies.append(dict(body)) or {
-        "lease_id": "lease", "trace_id": body["trace_id"]
+        "lease_id": "lease", "approval_id": body.get("approval_id"),
+        "trace_id": body["trace_id"], "mutation": body["mutation"],
+        "owner_identity": body["owner_identity"], "binding_digest": binding,
+        "expires_at": expiry,
     }
-    client.acquire(trace_id=TRACE, owner_identity="terminal", mutation=CLOSE_MUTATION)
+    client.acquire(
+        trace_id=TRACE, owner_identity="terminal", approval_id="apr",
+        mutation=CLOSE_MUTATION,
+    )
     assert bodies[0]["mutation"] == "demo.position.close"
     assert CLOSE_MUTATION == "demo.position.close"
     assert ActionScope.TRADING_DEMO_FLATTEN.value == "trading.demo.flatten"
@@ -181,7 +210,7 @@ def test_flatten_route_records_the_receipt_against_the_trace(monkeypatch):
 
     import app.trading.executor_core_client as core_client_module
     import app.trading.governed_workflows as governed_workflows
-    import app.trading.mt5_executor_terminal as terminal_module
+    import app.trading.trade_executor as terminal_module
     import app.trading.mt5_flatten as flatten_module
     import app.trading.router as router_module
     from app.trading.governed_workflows import GovernedWorkflowEngine
@@ -200,8 +229,8 @@ def test_flatten_route_records_the_receipt_against_the_trace(monkeypatch):
     fake_mt5.initialize = lambda *a, **k: True
     monkeypatch.setitem(sys.modules, "MetaTrader5", fake_mt5)
     monkeypatch.setattr(
-        terminal_module, "initialize_executor_terminal",
-        lambda mt5: {"identity": "desk-proof"},
+        terminal_module, "initialize_trade_terminal",
+        lambda environment, mt5: {"identity": "desk-proof"},
     )
 
     bodies: list[dict] = []
@@ -211,10 +240,22 @@ def test_flatten_route_records_the_receipt_against_the_trace(monkeypatch):
 
     def fake_post(path, body):
         bodies.append(dict(body))
+        expiry = time.time() + 60
+        binding = "a" * 64
         if path.endswith("/consume"):
-            return {"consumed": True, "approval_id": "apr", "trace_id": body["trace_id"]}
+            return {
+                "consumed": True, "approval_id": "apr-1", "trace_id": body["trace_id"],
+                "lease_id": body["lease_id"], "lease_consumed": True,
+                "mutation": body["mutation"], "binding_digest": binding,
+                "lease_expires_at": expiry,
+            }
         if path.endswith("/leases/acquire"):
-            return {"lease_id": "lease", "trace_id": body["trace_id"]}
+            return {
+                "lease_id": "lease", "approval_id": body["approval_id"],
+                "trace_id": body["trace_id"], "mutation": body["mutation"],
+                "owner_identity": body["owner_identity"], "binding_digest": binding,
+                "expires_at": expiry,
+            }
         return {"released": True}
 
     real_client._post = fake_post
@@ -282,7 +323,7 @@ def test_flatten_records_the_close_view_without_refusing(monkeypatch, close_view
     import app.trading.executor_core_client as core_client_module
     import app.trading.executor_view as executor_view_module
     import app.trading.governed_workflows as governed_workflows
-    import app.trading.mt5_executor_terminal as terminal_module
+    import app.trading.trade_executor as terminal_module
     import app.trading.mt5_flatten as flatten_module
     import app.trading.router as router_module
 
@@ -299,18 +340,30 @@ def test_flatten_records_the_close_view_without_refusing(monkeypatch, close_view
     fake_mt5 = _FakeMT5()
     fake_mt5.initialize = lambda *a, **k: True
     monkeypatch.setitem(sys.modules, "MetaTrader5", fake_mt5)
-    monkeypatch.setattr(terminal_module, "initialize_executor_terminal",
-                        lambda mt5: {"identity": "desk-proof"})
+    monkeypatch.setattr(terminal_module, "initialize_trade_terminal",
+                        lambda environment, mt5: {"identity": "desk-proof"})
 
     real_client = core_client_module.CoreExecutorClient(
         token="test-cloud-executor-token-" + "x" * 40
     )
 
     def fake_post(path, body):
+        expiry = time.time() + 60
+        binding = "a" * 64
         if path.endswith("/consume"):
-            return {"consumed": True, "approval_id": "apr", "trace_id": body["trace_id"]}
+            return {
+                "consumed": True, "approval_id": "apr-1", "trace_id": body["trace_id"],
+                "lease_id": body["lease_id"], "lease_consumed": True,
+                "mutation": body["mutation"], "binding_digest": binding,
+                "lease_expires_at": expiry,
+            }
         if path.endswith("/leases/acquire"):
-            return {"lease_id": "lease", "trace_id": body["trace_id"]}
+            return {
+                "lease_id": "lease", "approval_id": body["approval_id"],
+                "trace_id": body["trace_id"], "mutation": body["mutation"],
+                "owner_identity": body["owner_identity"], "binding_digest": binding,
+                "expires_at": expiry,
+            }
         return {"released": True}
 
     real_client._post = fake_post
@@ -332,3 +385,49 @@ def test_flatten_records_the_close_view_without_refusing(monkeypatch, close_view
     assert result["closed"] is True
     detail = json.loads(receipts[-1]["detail"])
     assert detail["mcs_close_view"] == close_view
+
+
+def test_flatten_uses_core_approved_ticket_price_and_rejects_stale_price():
+    from app.trading.mt5_flatten import validate_flatten_ticket
+
+    fake = _FakeMT5()
+    fake.positions = [
+        SimpleNamespace(ticket=910001, symbol="ETHUSDm", type=BUY, volume=0.01,
+                        price_open=1668.0, comment="nbl:" + TRACE[:24])
+    ]
+    approved = {
+        "symbol": "ETHUSDM", "side": "sell", "volume": 0.01,
+        "price": 1668.91, "sl": None, "tp": None,
+        "executing_identity": "mt5-trade:test",
+    }
+    checked = validate_flatten_ticket(
+        fake, ticket=approved, symbol="ETHUSDm", position_ticket=910001,
+        position_type=BUY, volume=0.01, executing_identity="mt5-trade:test",
+    )
+    assert checked["price"] == 1668.91
+    assert checked["side"] == "sell"
+    stale = {**approved, "price": 1600.0}
+    with pytest.raises(DispatchRefused) as refused:
+        validate_flatten_ticket(
+            fake, ticket=stale, symbol="ETHUSDm", position_ticket=910001,
+            position_type=BUY, volume=0.01, executing_identity="mt5-trade:test",
+        )
+    assert refused.value.code == "flatten_price_stale"
+    wrong_side = {**approved, "side": "buy"}
+    with pytest.raises(DispatchRefused) as refused:
+        validate_flatten_ticket(
+            fake, ticket=wrong_side, symbol="ETHUSDm", position_ticket=910001,
+            position_type=BUY, volume=0.01, executing_identity="mt5-trade:test",
+        )
+    assert refused.value.code == "flatten_side_mismatch"
+    built = build_mt5_close_position_request(
+        fake, symbol="ETHUSDm", position_ticket=910001, position_type=BUY,
+        volume=0.01, trace_id=TRACE,
+    )
+    built["price"] = checked["price"]
+    close = dispatch_flatten(
+        fake, symbol="ETHUSDm", position_ticket=910001, position_type=BUY,
+        volume=0.01, trace_id=TRACE, core_grant=_grant(), built_request=built,
+    )
+    assert close["closed"] is True
+    assert fake.calls[-1][1]["price"] == 1668.91

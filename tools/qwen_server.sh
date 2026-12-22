@@ -21,15 +21,15 @@ _GOVERNANCE_LOG="${_TMPDIR}/niblit_cloud_reflection.jsonl"
 
 # The GGUF weights live on D:, not under the C: llama.cpp build tree. Override
 # with NIBLIT_MODEL_PATH or --model; a missing default fails loudly below.
-DEFAULT_MODEL="D:/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf"
-DEFAULT_BACKEND="D:/NiblitAIOS/toolchains/llama.cpp/build/bin/Release/llama-server.exe"
+DEFAULT_MODEL="${NIBLIT_MODEL_PATH:-$HOME/models/qwen2.5-coder-3b-instruct-q4_k_m.gguf}"
+DEFAULT_BACKEND="${NIBLIT_LLAMA_SERVER_BIN:-$HOME/llama.cpp/build/bin/Release/llama-server.exe}"
 DEFAULT_MODEL_ID="qwen2.5-coder-3b"
 
 # ─────────────────────────────────────────────
 # Runtime config
 # ─────────────────────────────────────────────
 
-PORT="${NIBLIT_PORT:-8000}"
+PORT="${NIBLIT_QWEN_PORT:-8081}"
 HOST="${NIBLIT_HOST:-127.0.0.1}"
 
 MODEL_PATH="${NIBLIT_MODEL_PATH:-}"
@@ -169,7 +169,7 @@ _load_profile() {
   local file="$_SCRIPT_DIR/runtime_profiles/${PROFILE}.env"
   [[ -f "$file" ]] && source "$file"
 
-  PORT="${NIBLIT_PORT:-$PORT}"
+  PORT="${NIBLIT_QWEN_PORT:-$PORT}"
   HOST="${NIBLIT_HOST:-$HOST}"
   MODEL_PATH="${NIBLIT_MODEL_PATH:-$MODEL_PATH}"
   N_CTX="${NIBLIT_N_CTX:-$N_CTX}"

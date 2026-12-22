@@ -1,6 +1,7 @@
 """Concurrency, durable audit-chain, OAuth handshake, and tunnel posture regressions."""
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+
+import pytest
 
 from app.trading.governed_workflows import (
     ActionScope,
@@ -11,47 +12,27 @@ from app.trading.governed_workflows import (
 )
 
 
-def test_single_use_approval_is_consumed_once_under_concurrent_callers():
+def test_non_broker_workflows_fail_closed_and_keep_audit_chain():
     engine = GovernedWorkflowEngine()
     now = datetime(2026, 12, 2, tzinfo=timezone.utc)
-    approval = engine.issue_approval(
-        action=ActionScope.EXTERNAL_TOKEN_PROVISION,
-        scope="token:gemini-mcp",
-        environment="infra",
-        approver="operator",
+    result = engine.provision_external_token(
+        actor="freebuff", approval_id="core-only", service_identity="gemini-mcp",
+        token_present_fn=lambda _identity: pytest.fail("probe must not run"),
         now=now,
     )
-
-    def attempt(_index):
-        return engine.provision_external_token(
-            actor="freebuff",
-            approval_id=approval.approval_id,
-            service_identity="gemini-mcp",
-            token_present_fn=lambda _identity: True,
-            now=now,
-        )
-
-    with ThreadPoolExecutor(max_workers=12) as pool:
-        results = list(pool.map(attempt, range(48)))
-    assert sum(result["provisioned"] for result in results) == 1
-    assert sum(result["receipt"]["result"] == "rejected_missing_or_invalid_approval" for result in results) == 47
+    assert result["provisioned"] is False
+    assert result["receipt"]["result"] == "cloud_approval_authority_removed"
     assert engine.verify_audit_chain()["valid"] is True
-    assert len(engine.audit_log) == 48
+    assert len(engine.audit_log) == 1
 
 
 def test_hash_chain_detects_in_memory_receipt_tampering():
     engine = GovernedWorkflowEngine()
     now = datetime(2026, 12, 2, tzinfo=timezone.utc)
-    approval = engine.issue_approval(
-        action=ActionScope.EXTERNAL_TOKEN_PROVISION,
-        scope="token:unit-test",
-        environment="infra",
-        approver="operator",
-        now=now,
-    )
-    engine.provision_external_token(
-        actor="test", approval_id=approval.approval_id,
-        service_identity="unit-test", token_present_fn=lambda _identity: True, now=now,
+    engine._record_audit(
+        actor="test", action=ActionScope.EXTERNAL_TOKEN_PROVISION,
+        scope="token:unit-test", approval_reference="core-only",
+        result="refused", correlation_id="corr-1", now=now,
     )
     assert engine.verify_audit_chain()["valid"] is True
     engine._audit_log[0]["result"] = "tampered"
@@ -59,36 +40,24 @@ def test_hash_chain_detects_in_memory_receipt_tampering():
     assert engine.verify_audit_chain()["failed_sequence"] == 1
 
 
-def test_durable_approval_and_hash_chained_audit_survive_engine_reopen(tmp_path):
+def test_durable_audit_survives_engine_reopen_without_approvals_table(tmp_path):
     database = tmp_path / "governed-ledger.sqlite3"
     now = datetime(2026, 12, 2, tzinfo=timezone.utc)
     engine = GovernedWorkflowEngine(storage_path=database)
-    approval = engine.issue_approval(
-        action=ActionScope.EXTERNAL_TOKEN_PROVISION,
-        scope="token:durable-test",
-        environment="infra",
-        approver="operator",
-        now=now,
-    )
     result = engine.provision_external_token(
-        actor="test", approval_id=approval.approval_id,
-        service_identity="durable-test", token_present_fn=lambda _identity: True, now=now,
+        actor="test", approval_id="core-only", service_identity="durable-test",
+        token_present_fn=lambda _identity: True, now=now,
     )
-    assert result["provisioned"] is True
     assert result["receipt"]["entry_hash"]
     assert engine.verify_audit_chain()["valid"] is True
+    with pytest.raises(RuntimeError, match="cloud_approval_authority_removed"):
+        engine._ledger.load_approvals()
     engine._ledger.close()
 
     reopened = GovernedWorkflowEngine(storage_path=database)
     assert reopened.verify_audit_chain()["valid"] is True
     assert reopened.verify_audit_chain()["records"] == 1
-    replay = reopened.provision_external_token(
-        actor="test", approval_id=approval.approval_id,
-        service_identity="durable-test", token_present_fn=lambda _identity: True, now=now,
-    )
-    assert replay["provisioned"] is False
-    assert replay["receipt"]["result"] == "rejected_missing_or_invalid_approval"
-    assert reopened.verify_audit_chain()["valid"] is True
+    assert reopened.audit_log[0]["result"] == "cloud_approval_authority_removed"
     reopened._ledger.close()
 
 
@@ -142,106 +111,30 @@ def test_named_tunnel_and_quick_tunnel_posture():
     assert named["credentials_file_configured"] is True
     assert named["cloudflared_modified"] is False
 
-    placeholder = classify_tunnel_posture(
-        endpoint_url="https://mcp.example.invalid/mcp",
-        named_tunnel_config={
-            "tunnel": "REPLACE-WITH-CLOUDFLARE-TUNNEL-UUID",
-            "credentials-file": r"D:\NiblitAIOS\secrets\cloudflared\REPLACE.json",
-            "ingress": [
-                {"hostname": "mcp.example.invalid", "service": "http://127.0.0.1:8795"},
-                {"service": "http_status:404"},
-            ],
-        },
-    )
-    assert placeholder["named_tunnel_configured"] is False
-    assert placeholder["tunnel_id_configured"] is False
-    assert placeholder["ingress_matches_gemini_origin"] is True
-    assert placeholder["catch_all_ingress_configured"] is True
-
-    bad_route = classify_tunnel_posture(
-        endpoint_url="https://mcp.example.test/mcp",
-        named_tunnel_config={
-            "tunnel": "12345678-1234-5678-1234-567812345678",
-            "credentials-file": r"D:\NiblitAIOS\secrets\cloudflared\tunnel.json",
-            "ingress": [
-                {"hostname": "mcp.example.test", "service": "http://127.0.0.1:8796"},
-                {"service": "http_status:503"},
-            ],
-        },
-    )
-    assert bad_route["named_tunnel_configured"] is False
-    assert bad_route["ingress_matches_gemini_origin"] is False
-    assert bad_route["catch_all_ingress_configured"] is False
-
-
-def test_durable_single_use_consumption_is_atomic_across_engine_instances(tmp_path):
-    database = tmp_path / "shared-governed-ledger.sqlite3"
-    first = GovernedWorkflowEngine(storage_path=database)
-    now = datetime(2026, 12, 2, tzinfo=timezone.utc)
-    approval = first.issue_approval(
-        action=ActionScope.EXTERNAL_TOKEN_PROVISION,
-        scope="token:shared-test",
-        environment="infra",
-        approver="operator",
-        now=now,
-    )
-    second = GovernedWorkflowEngine(storage_path=database)
-    engines = [first, second] * 12
-
-    def attempt(engine):
-        return engine.provision_external_token(
-            actor="freebuff",
-            approval_id=approval.approval_id,
-            service_identity="shared-test",
-            token_present_fn=lambda _identity: True,
-            now=now,
-        )
-
-    with ThreadPoolExecutor(max_workers=12) as pool:
-        results = list(pool.map(attempt, engines))
-    assert sum(result["provisioned"] for result in results) == 1
-    assert first.verify_audit_chain()["valid"] is True
-    assert first.verify_audit_chain()["records"] == 24
-    first._ledger.close()
-    second._ledger.close()
-
 
 def test_audit_receipts_redact_bearer_and_key_value_credential_forms():
     engine = GovernedWorkflowEngine()
     now = datetime(2026, 12, 2, tzinfo=timezone.utc)
-    approval = engine.issue_approval(
-        action=ActionScope.EXTERNAL_TOKEN_PROVISION,
-        scope="token:redaction-test",
-        environment="infra",
-        approver="operator",
-        now=now,
+    engine._record_audit(
+        actor="Bearer super-secret-token", action=ActionScope.EXTERNAL_TOKEN_PROVISION,
+        scope="token:redaction-test", approval_reference="core-only",
+        result="refused", correlation_id="corr-1", now=now,
     )
-    result = engine.provision_external_token(
-        actor="Bearer super-secret-token",
-        approval_id=approval.approval_id,
-        service_identity="redaction-test",
-        token_present_fn=lambda _identity: True,
-        now=now,
-    )
-    assert result["receipt"]["actor"] == "Bearer [REDACTED]"
+    assert engine.audit_log[0]["actor"] == "Bearer [REDACTED]"
     assert "super-secret-token" not in repr(engine.audit_log)
     assert engine.verify_audit_chain()["valid"] is True
 
 
-def test_issued_approval_object_and_nested_binding_are_detached():
+def test_cloud_engine_has_no_local_approval_store():
     engine = GovernedWorkflowEngine()
-    binding = {"plan": {"service": "niblit-core", "port": 8801}}
-    approval = engine.issue_approval(
-        action=ActionScope.SERVICE_RESTART,
-        scope="service-restart",
-        environment="infra",
-        approver="operator",
-        binding=binding,
-    )
-    binding["plan"]["port"] = 1
-    approval.binding["plan"]["port"] = 2
-    stored = engine._approvals[approval.approval_id]
-    assert stored.binding["plan"]["port"] == 8801
+    assert not hasattr(engine, "_approvals")
+    with pytest.raises(RuntimeError, match="cloud_approval_authority_removed"):
+        engine.issue_approval(
+            action=ActionScope.SERVICE_RESTART, scope="service-restart",
+            environment="infra", approver="operator",
+        )
+    with pytest.raises(RuntimeError, match="cloud_approval_authority_removed"):
+        engine._consume_approval(object())
 
 
 def _expected_restart_snapshot():
@@ -261,14 +154,11 @@ def test_restart_plan_manifest_requires_exact_service_set_ports_and_pids():
     assert valid["pid_port_set_matches"] is True
     assert valid["execution_authorized"] is False
     assert valid["restart_allowed"] is False
-
     wrong_pid = _expected_restart_snapshot()
     wrong_pid["niblit-core"]["pid"] = 18469
-    rejected_pid = build_restart_plan_manifest(
+    assert build_restart_plan_manifest(
         observed_services=wrong_pid, change_id="NIBLIT-RESTART-CUTOVER-001"
-    )
-    assert rejected_pid["manifest_valid"] is False
-
+    )["manifest_valid"] is False
     extra_service = _expected_restart_snapshot()
     extra_service["unexpected-service"] = {"port": 9999, "pid": 9999}
     rejected_set = build_restart_plan_manifest(
@@ -278,58 +168,21 @@ def test_restart_plan_manifest_requires_exact_service_set_ports_and_pids():
     assert rejected_set["manifest_valid"] is False
 
 
-def test_service_restart_refuses_unapproved_plan_and_live_pid_mismatch():
+def test_service_restart_fails_closed_and_never_restarts():
     engine = GovernedWorkflowEngine()
     snapshot = _expected_restart_snapshot()
     plan = build_restart_plan_manifest(
         observed_services=snapshot, change_id="NIBLIT-RESTART-CUTOVER-001"
     )
-    approval = engine.issue_approval(
-        action=ActionScope.SERVICE_RESTART,
-        scope="core-and-mcp-gateway",
-        environment="infra",
-        approver="operator",
-        binding=plan,
-    )
+    plan["execution_authorized"] = True
+    plan["restart_allowed"] = True
     calls = []
     refused = engine.execute_service_restart(
-        actor="test", approval_id=approval.approval_id,
-        approved_plan=plan,
+        actor="test", approval_id="core-only", approved_plan=plan,
         actual_services={name: row["pid"] for name, row in snapshot.items()},
         actual_service_ports={name: row["port"] for name, row in snapshot.items()},
         restart_fn=lambda _plan: calls.append("restart") or True,
     )
     assert refused["restarted"] is False
-    assert calls == []
-
-    authorized_plan = dict(plan)
-    authorized_plan["execution_authorized"] = True
-    authorized_plan["restart_allowed"] = True
-    second_approval = engine.issue_approval(
-        action=ActionScope.SERVICE_RESTART,
-        scope="core-and-mcp-gateway",
-        environment="infra",
-        approver="operator",
-        binding=authorized_plan,
-    )
-    changed_pids = {"niblit-core": 18469, "niblit-mcp-gateway": 4404}
-    mismatch = engine.execute_service_restart(
-        actor="test", approval_id=second_approval.approval_id,
-        approved_plan=authorized_plan, actual_services=changed_pids,
-        actual_service_ports={name: row["port"] for name, row in snapshot.items()},
-        restart_fn=lambda _plan: calls.append("restart") or True,
-    )
-    assert mismatch["restarted"] is False
-    assert calls == []
-
-    wrong_ports = {"niblit-core": 8801, "niblit-mcp-gateway": 8793}
-    port_mismatch = engine.execute_service_restart(
-        actor="test", approval_id=second_approval.approval_id,
-        approved_plan=authorized_plan,
-        actual_services={name: row["pid"] for name, row in snapshot.items()},
-        actual_service_ports=wrong_ports,
-        restart_fn=lambda _plan: calls.append("restart") or True,
-    )
-    assert port_mismatch["restarted"] is False
-    assert port_mismatch["receipt"]["result"] == "rejected_service_state_mismatch"
+    assert refused["receipt"]["result"] == "cloud_approval_authority_removed"
     assert calls == []

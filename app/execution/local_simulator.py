@@ -247,6 +247,12 @@ class SimPosition:
     unrealized_pnl: float = 0.0
     last_mark: float | None = None
     marks: int = 0
+    commission_cost: float = 0.0
+    financing_per_day: float = 0.0
+    financing_cost: float = 0.0
+    gross_pnl: float | None = None
+    costs_status: str = "unknown"
+    costs_missing: tuple[str, ...] = ()
 
     def unrealized_at(self, price: float) -> float:
         direction = 1.0 if self.side == "long" else -1.0
@@ -270,6 +276,12 @@ class SimPosition:
             "closed_at": self.closed_at,
             "close_reason": self.close_reason,
             "realized_pnl": self.realized_pnl,
+            "gross_pnl": self.gross_pnl,
+            "commission_cost": self.commission_cost,
+            "financing_per_day": self.financing_per_day,
+            "financing_cost": self.financing_cost,
+            "costs_status": self.costs_status,
+            "costs_missing": list(self.costs_missing),
             "unrealized_pnl": self.unrealized_pnl,
             "last_mark": self.last_mark,
             "marks": self.marks,
@@ -324,6 +336,9 @@ class LocalExecutionSimulator:
         self._balance = float(starting_balance)
         self._risk = risk_engine or get_pretrade_risk_engine()
         self._clock = clock or time.time
+        self._risk_day = time.strftime("%Y-%m-%d", time.gmtime(float(self._clock())))
+        self._day_start_equity = float(starting_balance)
+        self._peak_equity = float(starting_balance)
         self._lock = threading.RLock()
         self._quotes: dict[str, SimQuote] = {}
         self._orders: dict[str, SimOrder] = {}
@@ -491,6 +506,10 @@ class LocalExecutionSimulator:
                 quote_to_account_rate=permit.quote_to_account_rate,
                 opened_at=stamp,
                 last_mark=fill.price,
+                commission_cost=float(permit.costs.commission_cost or 0.0),
+                financing_per_day=float(permit.costs.financing_cost or 0.0),
+                costs_status=str(permit.costs.status),
+                costs_missing=tuple(permit.costs.missing),
             )
             # Atomic redemption: this is the only place a permit is consumed, and
             # nothing after it can refuse, so a burned permit always has an order.
@@ -598,7 +617,11 @@ class LocalExecutionSimulator:
 
     def _close_locked(self, position: SimPosition, price: float, reason: str, stamp: float) -> SimPosition:
         direction = 1.0 if position.side == "long" else -1.0
-        pnl = (price - position.entry_price) * direction * position.volume * position.contract_size * position.quote_to_account_rate
+        gross_pnl = (price - position.entry_price) * direction * position.volume * position.contract_size * position.quote_to_account_rate
+        held_seconds = max(0.0, stamp - position.opened_at)
+        financing = position.financing_per_day * held_seconds / 86400.0
+        commission = position.commission_cost
+        pnl = gross_pnl - commission - financing
         closed = replace(
             position,
             status=POSITION_CLOSED,
@@ -606,6 +629,8 @@ class LocalExecutionSimulator:
             closed_at=stamp,
             close_reason=reason,
             realized_pnl=pnl,
+            gross_pnl=gross_pnl,
+            financing_cost=financing,
             unrealized_pnl=0.0,
             last_mark=price,
         )
@@ -615,7 +640,8 @@ class LocalExecutionSimulator:
         if order is not None:
             self._orders[order.order_id] = replace(order, status=STATUS_CLOSED, updated_at=stamp)
         self._record("position.closed", {
-            **closed.to_dict(), "realized_pnl": pnl, "account_balance": self._balance,
+            **closed.to_dict(), "realized_pnl": pnl, "cost_total": commission + financing,
+            "account_balance": self._balance,
         })
         self._record("order.closed", {
             "order_id": position.order_id, "position_id": position.position_id,
@@ -628,7 +654,15 @@ class LocalExecutionSimulator:
     def _account_locked(self) -> dict[str, Any]:
         unrealized = sum(p.unrealized_pnl for p in self._positions.values() if p.status == POSITION_OPEN)
         realized = sum(p.realized_pnl or 0.0 for p in self._positions.values() if p.status == POSITION_CLOSED)
+        costs_paid = sum(p.commission_cost + p.financing_cost for p in self._positions.values() if p.status == POSITION_CLOSED)
         equity = self._balance + unrealized
+        day = time.strftime("%Y-%m-%d", time.gmtime(float(self._clock())))
+        if day != self._risk_day:
+            self._risk_day = day
+            self._day_start_equity = equity
+            self._peak_equity = equity
+        if equity > self._peak_equity:
+            self._peak_equity = equity
         return {
             "currency": self.account_currency,
             "starting_balance": round(self._starting_balance, 6),
@@ -636,6 +670,10 @@ class LocalExecutionSimulator:
             "equity": round(equity, 6),
             "realized_pnl": round(realized, 6),
             "unrealized_pnl": round(unrealized, 6),
+            "costs_paid": round(costs_paid, 6),
+            "risk_day": self._risk_day,
+            "day_start_equity": round(self._day_start_equity, 6),
+            "peak_equity": round(self._peak_equity, 6),
             "open_positions": sum(1 for p in self._positions.values() if p.status == POSITION_OPEN),
             "environment": ENVIRONMENT,
             "simulated": True,
@@ -707,6 +745,9 @@ class LocalExecutionSimulator:
             "account_currency": self.account_currency,
             "starting_balance": self._starting_balance,
             "balance": self._balance,
+            "risk_day": self._risk_day,
+            "day_start_equity": self._day_start_equity,
+            "peak_equity": self._peak_equity,
             "revision": self._revision,
             "events": [e.to_dict() for e in self._events],
             "quotes": [q.to_dict() for q in self._quotes.values()],
@@ -819,6 +860,13 @@ class LocalExecutionSimulator:
         self._balance = float(data["balance"])
         if not _finite(self._balance):
             raise ValueError("balance")
+        self._risk_day = str(data.get("risk_day") or self._risk_day)
+        self._day_start_equity = float(data.get("day_start_equity", self._starting_balance))
+        self._peak_equity = float(data.get("peak_equity", max(self._starting_balance, self._balance)))
+        if not _finite(self._day_start_equity) or self._day_start_equity <= 0:
+            raise ValueError("day_start_equity")
+        if not _finite(self._peak_equity) or self._peak_equity <= 0:
+            raise ValueError("peak_equity")
 
         # Duplicate-event protection: a repeated sequence number with an identical
         # hash is a duplicate write and is dropped; a conflicting one is damage.
@@ -874,6 +922,12 @@ class LocalExecutionSimulator:
                 unrealized_pnl=float(raw.get("unrealized_pnl") or 0.0),
                 last_mark=None if raw.get("last_mark") is None else float(raw["last_mark"]),
                 marks=int(raw.get("marks") or 0),
+                commission_cost=float(raw.get("commission_cost") or 0.0),
+                financing_per_day=float(raw.get("financing_per_day") or 0.0),
+                financing_cost=float(raw.get("financing_cost") or 0.0),
+                gross_pnl=None if raw.get("gross_pnl") is None else float(raw["gross_pnl"]),
+                costs_status=str(raw.get("costs_status") or "unknown"),
+                costs_missing=tuple(str(item) for item in raw.get("costs_missing") or ()),
             )
             self._positions[position.position_id] = position
 

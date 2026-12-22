@@ -93,7 +93,7 @@ class SidecarClientConfig:
     unix_socket: str = ""
     tcp_host: str = ""
     tcp_port: int = 0
-    http_base_url: str = "http://localhost:8000"
+    http_base_url: str = "http://127.0.0.1:8791"
     token: str = ""
     timeout: int = DEFAULT_TIMEOUT
     output_mode: str = "pretty"  # pretty | json | raw
@@ -449,7 +449,7 @@ def from_env() -> SidecarClient:
             unix_socket=os.getenv("NIBLIT_UNIX_SOCKET", ""),
             tcp_host=os.getenv("NIBLIT_TCP_ADMIN_HOST", ""),
             tcp_port=int(os.getenv("NIBLIT_TCP_ADMIN_PORT", "0")),
-            http_base_url=os.getenv("NIBLIT_CLOUD_URL", "http://localhost:8000"),
+            http_base_url=os.getenv("NIBLIT_CLOUD_URL", "http://127.0.0.1:8791"),
             token=os.getenv("NIBLIT_ADMIN_TOKEN", ""),
             timeout=int(os.getenv("NIBLIT_TIMEOUT", str(DEFAULT_TIMEOUT))),
         )

@@ -1,5 +1,7 @@
 # R16 Phase 1 — Safety and Governance Remediation
 
+> Historical phase record. The `0.0.0.0:8000` default described below was the pre-remediation state; current local runtime sets `NIBLIT_CLOUD_BIND_HOST=127.0.0.1` and `NIBLIT_PORT=8791` via `config/runtime.r23.json`.
+
 Status: implemented, tested locally. No live trading was enabled, no broker
 order was submitted and no broker credential was changed in this phase.
 
@@ -119,8 +121,8 @@ No default token, demo token or hard-coded secret exists. Comparison uses
 the handler body, so an unauthorised request never creates an intent, consumes a
 Core ticket or pauses/resumes the pipeline.
 
-`NIBLIT_CLOUD_BIND_HOST` still defaults to `0.0.0.0`. Deployments that do not
-need remote access should set it to `127.0.0.1`; the authentication boundary is
+`NIBLIT_CLOUD_BIND_HOST` now defaults to `127.0.0.1` (fixed 2026-12-17); deployments that need remote access set `0.0.0.0` explicitly.
+The authentication boundary is
 required regardless.
 
 ## 4. Verification
