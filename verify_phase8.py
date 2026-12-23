@@ -21,5 +21,3 @@ print("Degraded:", degraded)
 print("Failed:", failed)
 print("Services:", len(services))
 print("Key services present:", all(s in services for s in key_services))
-</arg_value>
-</write_to_file>

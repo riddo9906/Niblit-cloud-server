@@ -446,6 +446,9 @@ class ModelManager:
             "last_context_usage_ratio": 0.0,
         }
         self._lock = threading.Lock()
+        # One load lock per model so concurrent cold requests for the same
+        # model start a single engine process.
+        self._model_load_locks: dict[str, threading.Lock] = {}
         # Models served by an already-running OpenAI-compatible llama-server.
         # Cloud does not own that process, so it is tracked separately from the
         # in-process GGUF engines.
@@ -636,6 +639,16 @@ class ModelManager:
         runtime_options = self.runtime_options_for_model(model_id)
         if not os.path.isfile(model_path):
             raise HTTPException(status_code=404, detail=f"Model file not found: {model_path}")
+        with self._lock:
+            previous_engine = self._engines.pop(model_id, None)
+        if previous_engine is not None:
+            close = getattr(previous_engine, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception as exc:
+                    logger.warning("Failed to stop previous engine for %s: %s", model_id, exc)
+        self._stop_other_local_engines(model_id)
         try:
             engine_cls = self._engine_type(model_id)
             import inspect as _inspect
@@ -676,6 +689,78 @@ class ModelManager:
             })
         return result
 
+    def _model_load_lock(self, model_id: str) -> threading.Lock:
+        with self._lock:
+            lock = self._model_load_locks.get(model_id)
+            if lock is None:
+                lock = threading.Lock()
+                self._model_load_locks[model_id] = lock
+            return lock
+
+    def _stop_other_local_engines(self, keep_model_id: str) -> None:
+        """Release other supervised llama-server models before a new load.
+
+        A second llama-server cannot fit next to the resident one on the local
+        8 GB card; it stalls in Vulkan warmup and never reports ready. Stop
+        the previous engine first so its GPU memory is free for the new model.
+        """
+        try:
+            from app.inference.llama_server import LlamaServerEngine
+        except Exception:
+            return
+        victims: list[tuple[str, Any]] = []
+        with self._lock:
+            for mid in list(self._engines):
+                if mid != keep_model_id and isinstance(self._engines[mid], LlamaServerEngine):
+                    victims.append((mid, self._engines.pop(mid)))
+        for mid, eng in victims:
+            try:
+                eng.close()
+                logger.info("Stopped resident model %s before loading %s", mid, keep_model_id)
+            except Exception as exc:
+                logger.warning("Failed to stop model %s before loading %s: %s", mid, keep_model_id, exc)
+
+    def _get_or_load_engine(self, model_id: str, ctx_limit: int, runtime_options: dict[str, Any]) -> Any:
+        """Return the engine for model_id, starting it on first use.
+
+        Engine construction runs outside the manager lock. Starting a
+        llama-server blocks until the model is loaded, and holding the lock
+        there froze /health and every model lookup for the whole load.
+        """
+        with self._lock:
+            engine = self._engines.get(model_id)
+            if engine is not None:
+                self._model_last_used[model_id] = time.time()
+                return engine
+        with self._model_load_lock(model_id):
+            with self._lock:
+                engine = self._engines.get(model_id)
+                if engine is not None:
+                    self._model_last_used[model_id] = time.time()
+                    return engine
+                model_path = self._model_map[model_id]
+                n_threads = self._n_threads
+            self._stop_other_local_engines(model_id)
+            engine_cls = self._engine_type(model_id)
+            import inspect as _inspect
+            engine_kwargs = ({"model_id": model_id}
+                             if "model_id" in _inspect.signature(engine_cls).parameters else {})
+            try:
+                engine = engine_cls(
+                    model_path=model_path,
+                    n_ctx=ctx_limit,
+                    n_threads=n_threads,
+                    runtime_options=runtime_options,
+                    **engine_kwargs,
+                )
+            except RuntimeError as exc:
+                logger.error("Model load failed for %s: %s", model_id, exc)
+                raise HTTPException(status_code=502, detail=str(exc)) from exc
+            with self._lock:
+                self._engines[model_id] = engine
+                self._model_last_used[model_id] = time.time()
+            return engine
+
     def chat(
         self, model_id: str, messages: list[dict[str, str]], temperature: float, max_tokens: int,
         tools: list[dict[str, Any]] | None = None,
@@ -705,22 +790,7 @@ class ModelManager:
             with self._lock:
                 self._stats["requests_total"] += 1
             return result
-        with self._lock:
-            if model_id not in self._engines:
-                engine_cls = self._engine_type(model_id)
-                import inspect as _inspect
-                engine_kwargs = ({"model_id": model_id}
-                                 if "model_id" in _inspect.signature(engine_cls).parameters else {})
-                self._engines[model_id] = engine_cls(
-                    model_path=self._model_map[model_id],
-                    n_ctx=ctx_limit,
-                    n_threads=self._n_threads,
-                    runtime_options=runtime_options,
-                    **engine_kwargs,
-                )
-                self._model_last_used[model_id] = time.time()
-            self._model_last_used[model_id] = time.time()
-            engine = self._engines[model_id]
+        engine = self._get_or_load_engine(model_id, ctx_limit, runtime_options)
         plan = self._prepare_inference(messages=messages, max_tokens=max_tokens, model_id=model_id, tools=tools)
         logger.debug(
             "chat request: model=%s messages=%d temperature=%s max_tokens=%d effective_max_tokens=%d",
